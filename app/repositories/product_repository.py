@@ -14,6 +14,19 @@ class ProductRepository:
     def list_all(self, skip: int = 0, limit: int = 100) -> list[Product]:
         return list(self.db.scalars(select(Product).offset(skip).limit(limit)))
 
+    def search_by_name(self, name: str, skip: int = 0, limit: int = 100) -> list[Product]:
+        # FIXED(SQL Injection - was CWE-89): uses the ORM query builder, so
+        # `name` is always sent as a bound parameter, never interpolated into
+        # SQL text. See docs/security/sql-injection.md.
+        stmt = (
+            select(Product)
+            .where(Product.name.like(f"%{name}%"))
+            .order_by(Product.id)
+            .limit(limit)
+            .offset(skip)
+        )
+        return list(self.db.scalars(stmt))
+
     def create(self, product: Product) -> Product:
         self.db.add(product)
         self.db.commit()

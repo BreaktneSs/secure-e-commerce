@@ -1,0 +1,80 @@
+name: Security - DAST (OWASP ZAP)
+
+# Callable only - see security-sast.yml for why (orchestrated from
+# security-pipeline.yml alongside the centralized Security Gate).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    name: OWASP ZAP DAST scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Ephemeral secret, generated fresh for this CI run only - never
+      # committed, never reused outside this job.
+      - name: Create .env for the lab stack
+        run: |
+          cp .env.example .env
+          sed -i "s#SECRET_KEY=.*#SECRET_KEY=$(openssl rand -hex 32)#" .env
+
+      - name: Start the application stack
+        run: docker compose up --build -d
+
+      - name: Wait for the API to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/api/v1/health > /dev/null; then
+              echo "API is healthy"
+              exit 0
+            fi
+            echo "Waiting for API... ($i/30)"
+            sleep 2
+          done
+          echo "API did not become healthy in time"
+          docker compose logs
+          exit 1
+
+      # Unauthenticated API scan driven by this app's own OpenAPI spec.
+      # Target is always the lab stack defined in this repo's
+      # docker-compose.yml - never an external or unrelated system.
+      #
+      # Report output goes to a dedicated, world-writable subdirectory
+      # rather than straight into the checkout: the image runs as its own
+      # non-root `zap` user (uid 1000), which on a GitHub-hosted runner is
+      # not the uid that owns ${{ github.workspace }} - writing there
+      # directly fails with EACCES. (This didn't surface in local testing
+      # because the local dev UID happened to also be 1000 - a coincidence
+      # a real runner doesn't share.) Pinned to 2.17.0 for the same reason
+      # Trivy/Gitleaks are pinned elsewhere in this pipeline.
+      - name: Run OWASP ZAP API scan
+        run: |
+          mkdir -p zap-output
+          chmod 777 zap-output
+          docker run --rm --network host \
+            -v "${{ github.workspace }}/zap-output":/zap/wrk:rw \
+            zaproxy/zap-stable:2.17.0 zap-api-scan.py \
+            -t http://localhost:8000/openapi.json \
+            -f openapi \
+            -r zap-report.html \
+            -J zap-report.json \
+            -w zap-report.md
+
+      - name: Upload ZAP reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-dast-results
+          path: |
+            zap-output/zap-report.html
+            zap-output/zap-report.json
+            zap-output/zap-report.md
+
+      - name: Stop the application stack
+        if: always()
+        run: docker compose down -v

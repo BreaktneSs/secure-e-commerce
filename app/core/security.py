@@ -24,4 +24,8 @@ def create_access_token(subject: str, role: str, expires_minutes: int | None = N
 
 
 def decode_access_token(token: str) -> dict:
+    # FIXED(JWT Weakness - was CWE-347): signature (and, by extension,
+    # expiration) is verified normally - PyJWT's default behavior. A token
+    # not signed with SECRET_KEY, or an expired one, is now rejected. See
+    # docs/security/jwt-weakness.md.
     return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])

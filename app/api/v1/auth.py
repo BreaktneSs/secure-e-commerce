@@ -15,6 +15,10 @@ def register(data: UserCreate, db: Session = Depends(get_db)):
     return AuthService(db).register(data)
 
 
+# VULNERABLE(Missing Rate Limit - CWE-307): no throttling, lockout, or CAPTCHA
+# guards repeated login attempts, so this endpoint can be brute-forced at
+# whatever rate the caller can send requests. See
+# docs/security/missing-login-rate-limit.md.
 @router.post("/login", response_model=Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     return AuthService(db).login(form_data.username, form_data.password)
