@@ -22,6 +22,7 @@ OWASP/CWE, escenario de ataque, reproducción y mitigación.
 | Path Traversal en `GET /receipts?filename=` | [docs/security/path-traversal.md](docs/security/path-traversal.md) | [tests/security/test_path_traversal.py](tests/security/test_path_traversal.py) |
 | Mass Assignment en `PUT /users/me` | [docs/security/mass-assignment.md](docs/security/mass-assignment.md) | [tests/security/test_mass_assignment.py](tests/security/test_mass_assignment.py) |
 | Weak Password Policy en registro/cambio de password | [docs/security/weak-password-policy.md](docs/security/weak-password-policy.md) | [tests/security/test_weak_password_policy.py](tests/security/test_weak_password_policy.py) |
+| Missing Rate Limit en `POST /auth/login` | [docs/security/missing-login-rate-limit.md](docs/security/missing-login-rate-limit.md) | [tests/security/test_missing_login_rate_limit.py](tests/security/test_missing_login_rate_limit.py) |
 
 ## Stack
 
