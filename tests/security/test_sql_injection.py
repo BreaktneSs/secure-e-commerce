@@ -1,13 +1,18 @@
 """
-SQL Injection in product search.
+SQL Injection in product search - FIXED.
 
-See docs/security/sql-injection.md for the full vulnerability write-up
-(OWASP Top 10 A03:2021 - Injection, CWE-89).
+See docs/security/sql-injection.md for the original vulnerability
+write-up (OWASP Top 10 A03:2021 - Injection, CWE-89) and its remediation.
+
+These tests originally demonstrated the vulnerability (injection payloads
+altering the query's logic). They now assert the opposite - the fixed,
+secure behavior, where every payload is treated as inert literal text -
+so this file continues to serve as the regression suite that keeps SQL
+injection from silently reappearing here.
 
 Endpoint: GET /api/v1/products?search={payload}
 
-All payloads here are non-destructive (no DROP/DELETE/UPDATE) — they only
-demonstrate filter bypass and boolean-based blind read access.
+All payloads here are non-destructive (no DROP/DELETE/UPDATE).
 """
 
 
@@ -32,11 +37,11 @@ def test_search_returns_only_matching_products(client, admin_headers):
     assert names == ["Laptop"]
 
 
-def test_search_filter_bypass_via_or_injection_vulnerable(client, admin_headers):
+def test_injection_payload_is_treated_as_literal_text(client, admin_headers):
     """
-    VULNERABLE: a search term that matches nothing, combined with a classic
-    `' OR '1'='1' --` injection, returns every product in the catalog instead
-    of zero results.
+    FIXED: a classic `' OR '1'='1' --` payload is now just a (non-matching)
+    literal search string - it returns zero products instead of bypassing
+    the filter to return the whole catalog.
     """
     create_product(client, admin_headers, name="Laptop")
     create_product(client, admin_headers, name="Mouse")
@@ -45,18 +50,18 @@ def test_search_filter_bypass_via_or_injection_vulnerable(client, admin_headers)
     response = client.get("/api/v1/products", params={"search": payload})
 
     assert response.status_code == 200
-    names = {p["name"] for p in response.json()}
-    # Insecure behavior being demonstrated: the WHERE clause was neutralized,
-    # so unrelated products the payload never literally matched are returned.
-    assert names == {"Laptop", "Mouse"}
+    assert response.json() == []
 
 
-def test_search_boolean_blind_injection_vulnerable(client, admin_headers):
+def test_boolean_injection_payloads_no_longer_influence_query_logic(client, admin_headers):
     """
-    VULNERABLE: appending a tautology (`AND '1'='1'`) vs. a contradiction
-    (`AND '1'='2'`) to an otherwise-matching search term changes the result
-    set purely based on injected SQL logic — the classic boolean-based blind
-    SQLi oracle, achievable without any error message or destructive payload.
+    FIXED: appending a tautology (`AND '1'='1'`) vs. a contradiction
+    (`AND '1'='2'`) no longer changes the result set - both are just
+    literal substrings that don't match the product name "Laptop", so
+    both now return zero results identically. Before the fix these two
+    payloads produced different result counts (1 vs. 0), which was the
+    blind SQLi oracle; that behavioral difference is what's actually
+    being asserted against here.
     """
     create_product(client, admin_headers, name="Laptop")
 
@@ -69,5 +74,6 @@ def test_search_boolean_blind_injection_vulnerable(client, admin_headers):
 
     assert true_condition.status_code == 200
     assert false_condition.status_code == 200
-    assert len(true_condition.json()) == 1
-    assert len(false_condition.json()) == 0
+    assert true_condition.json() == []
+    assert false_condition.json() == []
+    assert true_condition.json() == false_condition.json()

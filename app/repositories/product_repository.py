@@ -1,4 +1,4 @@
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.product import Product
@@ -15,15 +15,17 @@ class ProductRepository:
         return list(self.db.scalars(select(Product).offset(skip).limit(limit)))
 
     def search_by_name(self, name: str, skip: int = 0, limit: int = 100) -> list[Product]:
-        # VULNERABLE(SQL Injection - CWE-89): `name` is concatenated directly into
-        # the SQL string instead of using a bound parameter. See docs/security/sql-injection.md.
-        query = text(
-            f"SELECT id FROM products WHERE name LIKE '%{name}%' ORDER BY id LIMIT {limit} OFFSET {skip}"
+        # FIXED(SQL Injection - was CWE-89): uses the ORM query builder, so
+        # `name` is always sent as a bound parameter, never interpolated into
+        # SQL text. See docs/security/sql-injection.md.
+        stmt = (
+            select(Product)
+            .where(Product.name.like(f"%{name}%"))
+            .order_by(Product.id)
+            .limit(limit)
+            .offset(skip)
         )
-        result = self.db.execute(query)
-        product_ids = [row[0] for row in result]
-        products = [self.db.get(Product, pid) for pid in product_ids]
-        return [p for p in products if p is not None]
+        return list(self.db.scalars(stmt))
 
     def create(self, product: Product) -> Product:
         self.db.add(product)

@@ -1,5 +1,24 @@
 # SQL Injection in Product Search
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/repositories/product_repository.py::ProductRepository.search_by_name()`)
+by replacing the raw, string-formatted SQL with the SQLAlchemy ORM query
+builder (`select(Product).where(Product.name.like(...))`), exactly the
+mitigation described below — `name` is now always sent as a bound
+parameter and can never be interpreted as SQL syntax. The rest of this
+document is left exactly as originally written, describing the
+vulnerability as it existed. Regression coverage:
+`tests/security/test_sql_injection.py`.
+
+This finding was independently confirmed by **two** different layers of
+this pipeline before the fix — Semgrep (`avoid-sqlalchemy-text`, reading
+the source) and OWASP ZAP (`SQL Injection` [40018], attacking the live
+endpoint) — see [docs/security-pipeline.md](../security-pipeline.md).
+Both should now report a clean result for this file/endpoint; see the fix
+commit for the actual before/after re-scan.
+
 ## Description
 
 The product search feature builds a raw SQL query by directly
