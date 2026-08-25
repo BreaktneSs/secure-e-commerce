@@ -31,3 +31,6 @@ test.db
 
 # Docker
 *.log
+
+# Runtime-generated app storage (e.g. order receipts)
+/storage/

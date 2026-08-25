@@ -6,6 +6,7 @@ from app.models.user import UserRole
 from app.repositories.cart_repository import CartRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.product_repository import ProductRepository
+from app.services.receipt_service import ReceiptService
 
 
 class OrderService:
@@ -47,6 +48,7 @@ class OrderService:
         )
         created = self.order_repo.create(order)
         self.cart_repo.delete_all_by_user(user_id)
+        ReceiptService.write_receipt(created)
         return created
 
     def get_order(self, order_id: int, requesting_user_id: int, requesting_user_role: UserRole) -> Order:

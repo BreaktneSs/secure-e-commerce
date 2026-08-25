@@ -19,6 +19,7 @@ OWASP/CWE, escenario de ataque, reproducción y mitigación.
 | BOLA / IDOR en `GET /orders/{id}` | [docs/security/bola.md](docs/security/bola.md) | [tests/security/test_bola.py](tests/security/test_bola.py) |
 | SQL Injection en `GET /products?search=` | [docs/security/sql-injection.md](docs/security/sql-injection.md) | [tests/security/test_sql_injection.py](tests/security/test_sql_injection.py) |
 | SSRF en `POST /products/{id}/image-preview` | [docs/security/ssrf.md](docs/security/ssrf.md) | [tests/security/test_ssrf.py](tests/security/test_ssrf.py) |
+| Path Traversal en `GET /receipts?filename=` | [docs/security/path-traversal.md](docs/security/path-traversal.md) | [tests/security/test_path_traversal.py](tests/security/test_path_traversal.py) |
 
 ## Stack
 
