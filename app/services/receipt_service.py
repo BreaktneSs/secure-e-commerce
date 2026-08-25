@@ -1,16 +1,25 @@
 from pathlib import Path
 
 from app.core.config import settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.order import Order
 
 
 class ReceiptService:
     def read_receipt(self, filename: str) -> str:
-        # VULNERABLE(Path Traversal - CWE-22): `filename` is joined directly into
-        # the filesystem path with no sanitization or containment check, so
-        # `../` sequences can escape RECEIPTS_DIR. See docs/security/path-traversal.md.
-        file_path = Path(settings.RECEIPTS_DIR) / filename
+        # FIXED(Path Traversal - was CWE-22): reject any path separator or
+        # ".." segment outright, then re-verify the resolved absolute path
+        # is still a descendant of RECEIPTS_DIR before opening it - belt
+        # and suspenders, since either check alone would already stop the
+        # documented payload. See docs/security/path-traversal.md.
+        if "/" in filename or "\\" in filename or ".." in filename:
+            raise BadRequestError("Invalid filename")
+
+        base_dir = Path(settings.RECEIPTS_DIR).resolve()
+        file_path = (base_dir / filename).resolve()
+        if not file_path.is_relative_to(base_dir):
+            raise BadRequestError("Invalid filename")
+
         if not file_path.is_file():
             raise NotFoundError("Receipt not found")
         return file_path.read_text(errors="replace")

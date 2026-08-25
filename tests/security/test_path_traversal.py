@@ -1,8 +1,13 @@
 """
-Path Traversal in the receipt download endpoint.
+Path Traversal in the receipt download endpoint - FIXED.
 
-See docs/security/path-traversal.md for the full vulnerability write-up
-(OWASP Top 10 A01:2021, CWE-22).
+See docs/security/path-traversal.md for the original vulnerability
+write-up (OWASP Top 10 A01:2021, CWE-22) and its remediation.
+
+These tests originally demonstrated the vulnerability (a `../` payload
+escaped storage/receipts/). They now assert the opposite - the fixed,
+secure behavior - so this file continues to serve as the regression
+suite that keeps path traversal from silently reappearing here.
 
 Endpoint: GET /api/v1/receipts?filename={payload}
 """
@@ -55,18 +60,36 @@ def test_unknown_receipt_returns_404(client, user_headers):
     assert response.status_code == 404
 
 
-def test_path_traversal_reads_file_outside_receipts_dir_vulnerable(client, user_headers):
+def test_path_traversal_payload_is_rejected(client, user_headers):
     """
-    VULNERABLE: a filename containing `../` sequences escapes storage/receipts/
-    entirely and reads an unrelated file (a dedicated lab fixture outside the
-    receipts directory) instead of being rejected.
+    FIXED: a filename containing `../` sequences is rejected outright -
+    it can no longer escape storage/receipts/ to read the lab fixture
+    that lives outside it.
     """
     response = client.get(
         "/api/v1/receipts", params={"filename": TRAVERSAL_PAYLOAD}, headers=user_headers
     )
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["filename"] == TRAVERSAL_PAYLOAD
-    assert "PATH-TRAVERSAL-LAB-7d4b1" in body["content"]
-    assert "NOT FOR CUSTOMERS" in body["content"]
+    assert response.status_code == 400
+
+
+def test_absolute_path_payload_is_rejected(client, user_headers):
+    """FIXED: an absolute path is also rejected, not just relative `../` traversal."""
+    response = client.get(
+        "/api/v1/receipts",
+        params={"filename": "/etc/passwd"},
+        headers=user_headers,
+    )
+
+    assert response.status_code == 400
+
+
+def test_backslash_payload_is_rejected(client, user_headers):
+    """FIXED: a backslash-based separator is rejected too, not just forward slashes."""
+    response = client.get(
+        "/api/v1/receipts",
+        params={"filename": "..\\..\\lab\\path-traversal\\secret-notes.txt"},
+        headers=user_headers,
+    )
+
+    assert response.status_code == 400

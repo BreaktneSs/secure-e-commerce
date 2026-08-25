@@ -1,5 +1,15 @@
 # Path Traversal in Receipt Download
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/services/receipt_service.py::ReceiptService.read_receipt()`) by
+rejecting any path separator (`/`, `\`) or `..` segment in `filename`
+outright, then independently re-verifying the resolved absolute path is
+still a descendant of `RECEIPTS_DIR` before opening it — the mitigation
+described below, applied as written. Regression coverage:
+`tests/security/test_path_traversal.py`.
+
 ## Description
 
 When an order is checked out, the API generates a plain-text receipt file
