@@ -5,9 +5,10 @@ DevSecOps demonstration: developer changes flow through a security
 pipeline (SAST → SCA → Secret Detection → DAST → Security Gate) before
 they can merge. This document is written incrementally, one tool per
 phase, alongside the corresponding `.github/workflows/*.yml` file. It
-currently covers **only SAST (Semgrep)** — the first phase implemented.
+currently covers **SAST (Semgrep)** and **SCA (Trivy)** — the first two
+phases implemented.
 
-## SAST
+## SAST (Semgrep)
 
 SAST (Static Application Security Testing) analyzes source code without
 running it, looking for patterns known to be dangerous: unsafe use of a
@@ -19,8 +20,6 @@ not *business meaning*: it cannot know that "this field shouldn't be
 writable by a non-admin" or "this endpoint should check ownership" unless
 that rule is checked by an actual line of code it can pattern-match
 against.
-
-## Semgrep
 
 [Semgrep](https://semgrep.dev/) is the SAST tool used here. It scans the
 application source (`app/`) with community rulesets aimed at Python
@@ -37,7 +36,7 @@ make it more or less detectable — the goal of this phase was to observe
 Semgrep's real capabilities and blind spots against the vulnerabilities
 already introduced on `feat/vulnerable-application`.
 
-## Configuration
+### Configuration
 
 Workflow file: [`.github/workflows/security-sast.yml`](../.github/workflows/security-sast.yml)
 
@@ -64,14 +63,14 @@ semgrep scan \
   inline, per-line annotations, and kept as a downloadable workflow
   artifact.
 
-## Pipeline execution
+### Pipeline execution
 
 The workflow (`security-sast.yml`) runs on:
 
 - every `push` to `main`
 - every `pull_request` targeting `main`
 
-## Security Gate
+### Security Gate
 
 The `--error` flag makes `semgrep scan` exit with a non-zero status if
 any finding at or above the `--severity=ERROR` threshold remains after
@@ -84,7 +83,7 @@ gate (deciding how Semgrep + Trivy + Gitleaks + ZAP findings combine into
 one PASS/FAIL decision) is planned for a later phase once all scanners
 exist.
 
-## Limitations
+### Limitations
 
 Running this exact configuration against the current, intentionally
 vulnerable `app/` source produced **2 findings**, both at `ERROR`
@@ -112,5 +111,127 @@ catching *locally-visible, syntactically-recognizable* misuse of a
 security-sensitive API (an unverified JWT decode call, a raw SQL string
 build) — and its equally real limitation: it cannot substitute for
 authorization-model review, threat modeling, or dynamic testing (DAST),
-which is exactly why this pipeline plans to add Trivy, Gitleaks, and
-OWASP ZAP in later phases rather than relying on SAST alone.
+which is exactly why this pipeline adds Trivy below, and plans Gitleaks
+and OWASP ZAP in later phases, rather than relying on SAST alone.
+
+## SCA (Trivy)
+
+SCA (Software Composition Analysis) doesn't analyze code *written* by the
+project — it analyzes the code the project *depends on*: pinned package
+versions and OS packages, checked against public vulnerability databases
+(NVD, GHSA, distro security trackers) for known CVEs. Unlike SAST, it
+finds nothing about custom application logic; its value is catching
+"you're shipping a library/OS package with a publicly known, sometimes
+actively exploited vulnerability," which is a completely different risk
+class from the hand-written bugs SAST looks for.
+
+[Trivy](https://trivy.dev/) is the SCA tool used here, run in two modes
+against two different targets:
+
+- **Filesystem scan** (`trivy fs`) against `requirements.txt` — the
+  traditional meaning of SCA: known CVEs in the pinned Python
+  dependencies this application code directly imports.
+- **Image scan** (`trivy image`) against the actual Docker image built
+  from this repo's `Dockerfile` — container dependencies: the Debian
+  base OS packages *and* the Python packages as installed into the final
+  image, together, matching what is really shipped and deployed.
+
+### Configuration
+
+Workflow file: [`.github/workflows/security-sca.yml`](../.github/workflows/security-sca.yml)
+
+```bash
+# Python dependencies
+trivy fs --scanners vuln --severity CRITICAL,HIGH \
+  --format sarif --output trivy-fs-results.sarif --exit-code 1 \
+  requirements.txt
+
+# Container dependencies (after `docker build -t secure-commerce-lab-api:ci .`)
+trivy image --scanners vuln --severity CRITICAL,HIGH \
+  --format sarif --output trivy-image-results.sarif --exit-code 1 \
+  secure-commerce-lab-api:ci
+```
+
+- **Scope**: `requirements.txt` for the filesystem scan; the built
+  application image (OS layer + installed Python packages) for the image
+  scan. The Trivy CLI runs via its official `aquasec/trivy` container
+  image, pinned to `0.74.0` rather than `latest`, so the pipeline's own
+  supply chain doesn't silently drift.
+- **Severity filter**: `--severity CRITICAL,HIGH` — Trivy's own native
+  severity levels (it also has `MEDIUM`/`LOW`/`UNKNOWN`, not requested
+  here). Not an invented scale.
+- **Output**: both scans write SARIF, uploaded to GitHub's Security tab
+  under separate categories (`trivy-fs`, `trivy-image`) so findings from
+  each target stay distinguishable, and kept as downloadable workflow
+  artifacts.
+
+### Pipeline execution
+
+The workflow (`security-sca.yml`) runs on:
+
+- every `push` to `main`
+- every `pull_request` targeting `main`
+
+Both scan steps run independently (`if: always()` on the image-scan
+steps), so a failing filesystem scan does not prevent the image scan from
+also running and reporting — both sets of findings are always produced
+in the same job run.
+
+### Security Gate
+
+`--exit-code 1` makes each `trivy` invocation exit non-zero if any
+finding at `CRITICAL` or `HIGH` severity remains after filtering. Either
+scan failing fails the GitHub Actions job, which blocks the check on the
+pull request. `MEDIUM`/`LOW` findings are not currently gating — as with
+the Semgrep gate, this is deliberately simple for now; a configurable,
+per-severity policy across every scanner is planned for the centralized
+Security Gate phase.
+
+### Limitations
+
+Running this exact configuration against the current `requirements.txt`
+and the built application image produced real, unmodified findings —
+nothing here was staged or adjusted to make Trivy succeed or fail:
+
+**Filesystem scan** (`requirements.txt`, `CRITICAL`+`HIGH`+`MEDIUM` for a
+complete picture): **11 findings** — 0 CRITICAL, 6 HIGH, 5 MEDIUM.
+
+| Package | Installed | Notable CVE | Severity |
+|---|---|---|---|
+| PyJWT | 2.9.0 | CVE-2026-48526 — authentication bypass via forged JWTs | HIGH |
+| PyJWT | 2.9.0 | CVE-2026-32597 — accepts unknown `crit` header extensions | HIGH |
+| PyJWT | 2.9.0 | CVE-2026-48522 — SSRF via uncontrolled URL fetch in `PyJWKClient` | MEDIUM |
+| python-multipart | 0.0.9 | CVE-2024-53981 — DoS via malformed multipart boundary | HIGH |
+| python-multipart | 0.0.9 | CVE-2026-24486 — arbitrary file write via path traversal | HIGH |
+| pytest | 8.3.3 | CVE-2025-71176 — DoS/privilege escalation via insecure temp dir | HIGH |
+
+Notably, **PyJWT itself carries a known authentication-bypass CVE** on
+top of this codebase's own [JWT weakness](security/jwt-weakness.md) — two
+independent findings (one from Semgrep on our code, one from Trivy on our
+dependency) pointing at the same broad risk area from different angles.
+
+**Image scan** (`CRITICAL`+`HIGH`+`MEDIUM`, at the time of this writing):
+**85 findings** — 3 CRITICAL, 24 HIGH, 58 MEDIUM. The 3 CRITICALs are all
+in `perl-base` (a transitive Debian base-image package this application
+never invokes), with no fixed version yet published upstream — a
+realistic SCA experience: a "CRITICAL" that is real at the package level
+but very unlikely to be reachable/exploitable given how this specific
+image is actually used. The remaining findings span dozens of other
+Debian OS packages pulled in by the `python:3.12-slim` base image, plus
+the same Python-level findings the filesystem scan already reported.
+
+What Trivy does **not** do, by design, that is worth being explicit
+about:
+
+| Gap | Why |
+|---|---|
+| Reachability analysis | Trivy reports a CVE if the vulnerable package/version is present, regardless of whether the vulnerable code path is ever actually called by this application (the `perl-base` CRITICALs above are the clearest example). |
+| Custom application code | Trivy's SCA mode never looks at `app/`; a hand-written vulnerability like BOLA or Mass Assignment is completely outside its scope by design — that's what Semgrep (and later, DAST) is for. |
+| License/supply-chain provenance beyond CVEs | This phase only enables the `vuln` scanner; Trivy also supports license scanning and misconfiguration scanning, neither enabled here. |
+
+**Takeaway**: SCA and SAST answer different questions — "is a component
+I depend on known-vulnerable?" versus "did I write something dangerous?"
+— and this run shows both tools finding real, distinct issues (Trivy
+found nothing Semgrep found, and vice versa), reinforcing why the full
+pipeline layers multiple tool types rather than trusting any single scan
+type to be sufficient.
