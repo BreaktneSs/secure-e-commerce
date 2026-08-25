@@ -1,5 +1,15 @@
 # Weak Password Policy
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/schemas/user.py` — `UserCreate`/`UserUpdate`) by raising the
+minimum length to 12 and adding a validator requiring both a letter and a
+digit — the mitigation described below, applied as written. A password
+that is merely long (e.g. all-letters or all-digits) is still rejected,
+not just a short one. Regression coverage:
+`tests/security/test_weak_password_policy.py`.
+
 ## Description
 
 The registration and profile-password-change endpoints accept any
