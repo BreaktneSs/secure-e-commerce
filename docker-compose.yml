@@ -27,5 +27,16 @@ services:
     volumes:
       - .:/code
 
+  # Internal-only lab service used to demonstrate SSRF (see docs/security/ssrf.md).
+  # Deliberately has NO `ports:` mapping: it must only be reachable from other
+  # containers on the Docker network, never directly from the host/internet.
+  internal-service:
+    image: python:3.12-slim
+    restart: unless-stopped
+    working_dir: /srv
+    volumes:
+      - ./lab/internal-service:/srv:ro
+    command: ["python", "-m", "http.server", "9000"]
+
 volumes:
   postgres_data:

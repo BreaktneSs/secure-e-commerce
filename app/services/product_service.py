@@ -1,9 +1,10 @@
+import httpx
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.product import Product
 from app.repositories.product_repository import ProductRepository
-from app.schemas.product import ProductCreate, ProductUpdate
+from app.schemas.product import ImagePreviewResponse, ProductCreate, ProductUpdate
 
 
 class ProductService:
@@ -34,3 +35,22 @@ class ProductService:
     def delete_product(self, product_id: int) -> None:
         product = self.get_product(product_id)
         self.repo.delete(product)
+
+    def fetch_image_preview(self, product_id: int, image_url: str) -> ImagePreviewResponse:
+        self.get_product(product_id)
+
+        # VULNERABLE(SSRF - CWE-918): `image_url` is fetched server-side with no
+        # restriction on scheme, host or IP (no allowlist, no blocking of private/
+        # internal network ranges). See docs/security/ssrf.md.
+        try:
+            response = httpx.get(image_url, timeout=5.0, follow_redirects=True)
+        except httpx.HTTPError as exc:
+            raise BadRequestError(f"Could not fetch image_url: {exc}")
+
+        return ImagePreviewResponse(
+            url=image_url,
+            status_code=response.status_code,
+            content_type=response.headers.get("content-type"),
+            content_length=len(response.content),
+            preview=response.text[:500],
+        )

@@ -1,0 +1,8 @@
+CONFIDENTIAL - INTERNAL OPS REPORT (LAB DATA ONLY - not a real secret)
+
+Simulates an internal-only service (admin dashboard / metadata endpoint)
+with no host port mapping - reachable only from the Docker network.
+If the e-commerce API returns this text, that's SSRF: the API server
+fetched an internal resource on your behalf and leaked it back to you.
+
+lab_flag: SSRF-LAB-2f9a3c
