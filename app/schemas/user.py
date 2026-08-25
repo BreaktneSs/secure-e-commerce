@@ -11,12 +11,16 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    password: str = Field(min_length=8, max_length=128)
+    # VULNERABLE(Weak Password Policy): no meaningful minimum length or
+    # complexity is enforced. See docs/security/weak-password-policy.md.
+    password: str = Field(min_length=1, max_length=128)
 
 
 class UserUpdate(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
-    password: str | None = Field(default=None, min_length=8, max_length=128)
+    # VULNERABLE(Weak Password Policy): same lack of enforcement applies when
+    # changing an existing password. See docs/security/weak-password-policy.md.
+    password: str | None = Field(default=None, min_length=1, max_length=128)
     # VULNERABLE(Mass Assignment): a privileged field exposed on the
     # self-service update schema. See docs/security/mass-assignment.md.
     role: UserRole | None = None
