@@ -1,13 +1,65 @@
 # Security Pipeline
 
-Secure Commerce Lab is being built into a full Application Security /
-DevSecOps demonstration: developer changes flow through a security
-pipeline (SAST → SCA → Secret Detection → DAST → Security Gate) before
-they can merge. This document is written incrementally, one tool per
-phase, alongside the corresponding `.github/workflows/*.yml` file. It
-currently covers **SAST (Semgrep)**, **SCA (Trivy)**, **Secret Detection
-(Gitleaks)**, **DAST (OWASP ZAP)**, and the **Centralized Security
-Gate** that consolidates all four into a single PASS/FAIL decision.
+Secure Commerce Lab is a full Application Security / DevSecOps
+demonstration: developer changes flow through a real security pipeline
+(SAST → SCA → Secret Detection → DAST → Security Gate) before they can
+merge, running against an application with genuine, documented
+vulnerabilities (see `docs/security/*.md`) rather than synthetic
+findings staged to make the tools look good.
+
+## Overview
+
+```
+Developer
+    │
+    ▼
+Git / Pull Request
+    │
+    ▼
+Security Pipeline  (security-pipeline.yml — the only workflow with a
+    │                real trigger; see "How it activates" below)
+    ├──────────┬──────────┬──────────┐
+    ▼          ▼          ▼          ▼
+ Semgrep     Trivy     Gitleaks     ZAP
+  (SAST)     (SCA)     (Secrets)   (DAST)
+    └──────────┴──────────┴──────────┘
+               │
+               ▼
+     Centralized Security Gate
+               │
+        ┌──────┴──────┐
+        ▼             ▼
+      PASS           FAIL
+        │             │
+      Merge       Block PR
+                      │
+                      ▼
+              Fix → Retest → Release
+           (not yet built — see Limitations)
+```
+
+Everything left of, and including, the Gate already exists and is
+documented below, in the order it was built:
+
+1. **[SAST (Semgrep)](#sast-semgrep)** — static analysis of `app/`
+2. **[SCA (Trivy)](#sca-trivy)** — known CVEs in Python dependencies and the built container image
+3. **[Secret Detection (Gitleaks)](#secret-detection-gitleaks)** — full git history scanned for leaked credentials
+4. **[DAST (OWASP ZAP)](#dast-owasp-zap)** — the running API attacked from the outside, unauthenticated
+5. **[Centralized Security Gate](#centralized-security-gate)**, including **[Result Normalization](#result-normalization)**, **[Security Policy](#security-policy)**, and **[Blocking Conditions](#blocking-conditions)** — reconciles all four tools' different severity scales into one PASS/FAIL decision
+6. **[Consolidated Security Report](#consolidated-security-report)** — the itemized, per-finding record behind that decision
+7. **[Pipeline Architecture](#pipeline-architecture)** — the CI/CD design itself: how five independent workflow files become one dependency graph, and why
+8. **[Limitations](#limitations)** — what none of this catches, and what's deliberately not built yet
+
+### How it activates
+
+`security-pipeline.yml` is the only workflow in this repo with a real
+trigger (`on: push` / `pull_request` targeting `main`); the four scanner
+workflows are `workflow_call`-only and cannot run on their own — see
+[Pipeline Architecture](#pipeline-architecture) for why. In practice, that
+means **opening a pull request against `main`** is what runs this entire
+pipeline: every scan, the gate's PASS/FAIL decision, and the consolidated
+report all become checks on that PR, exactly matching the
+Developer → Git → Pipeline → Gate → Merge/Block loop above.
 
 ## SAST (Semgrep)
 
@@ -834,3 +886,20 @@ names.
   INFO/LOW/WARNING boundary lands on the canonical scale, are judgment
   calls made explicit in this document and in code comments — reasonable
   defaults, not the only defensible choice.
+- **The Fix → Retest → Release loop is not built yet.** Every finding
+  described in this document (and in `docs/security/*.md`) is still
+  present in the application on purpose. The next phase of this project
+  fixes the six vulnerability classes one at a time on their own branch —
+  each fix its own commit, each one re-running this exact pipeline
+  afterward to prove the specific finding it targeted actually
+  disappeared, rather than asserting that it did.
+- **Validation so far is local, not yet a real GitHub Actions run.**
+  Every claim in this document about a tool's output (finding counts,
+  severities, exit codes) was produced by running that tool directly
+  against this repo — via its official Docker image, or `pip install` for
+  Semgrep — not by observing an actual `security-pipeline.yml` execution
+  on GitHub's runners. `actionlint` confirms the YAML is well-formed and
+  reusable-workflow references resolve, but the runner environment,
+  GitHub's own permissions model, and the `workflow_call` artifact-sharing
+  behavior this design depends on are only *fully* confirmed once a real
+  pull request against `main` actually triggers it.
