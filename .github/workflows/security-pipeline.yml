@@ -1,0 +1,94 @@
+name: Security Pipeline
+
+# Single trigger point for the whole security pipeline. The four scanner
+# workflows are `workflow_call`-only (see each file's `on:` block) so they
+# can be invoked as jobs here, with a real `needs:` dependency to the
+# centralized Security Gate - `needs:` cannot cross workflow files, only
+# jobs within the same workflow, which is why this orchestrator exists.
+# See docs/security-pipeline.md > Pipeline Architecture for the full
+# rationale (including the alternatives considered and rejected).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  semgrep:
+    name: SAST (Semgrep)
+    uses: ./.github/workflows/security-sast.yml
+
+  trivy:
+    name: SCA (Trivy)
+    uses: ./.github/workflows/security-sca.yml
+
+  gitleaks:
+    name: Secret Detection (Gitleaks)
+    uses: ./.github/workflows/security-secrets.yml
+
+  zap:
+    name: DAST (OWASP ZAP)
+    uses: ./.github/workflows/security-dast.yml
+
+  security-gate:
+    name: Centralized Security Gate
+    needs: [semgrep, trivy, gitleaks, zap]
+    # Must run even when a scanner job "fails" (their own internal
+    # severity gates already exit non-zero on findings - that's expected,
+    # not an infrastructure error) so the consolidated report always gets
+    # produced. Missing/unreadable artifacts are still treated as
+    # blocking by the gate script itself (fail-closed), not silently
+    # skipped.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Semgrep results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: semgrep-sast-results
+          path: results/semgrep
+
+      - name: Download Trivy filesystem results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: trivy-fs-results
+          path: results/trivy-fs
+
+      - name: Download Trivy image results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: trivy-image-results
+          path: results/trivy-image
+
+      - name: Download Gitleaks results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: gitleaks-results
+          path: results/gitleaks
+
+      - name: Download ZAP results
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: zap-dast-results
+          path: results/zap
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # No external dependencies - the gate script is stdlib-only Python.
+      - name: Run centralized Security Gate
+        run: python3 scripts/security_gate.py --results-dir results

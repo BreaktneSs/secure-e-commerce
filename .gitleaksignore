@@ -10,6 +10,11 @@
 # a real, live secret.
 
 # docs/security/bola.md - example attacker password used in the BOLA
-# reproduction steps (see docs/security/bola.md).
+# reproduction steps. The current file has since been updated to use a
+# <TEST_PASSWORD> placeholder instead, but our Gitleaks workflow scans
+# full git history (fetch-depth: 0), so this specific historical commit
+# still contains the original literal value forever and must stay
+# allowlisted here - editing the file today cannot remove it from a
+# commit already made.
 93003fd6f2deedd81207bf5755d8cbb9aebd696f:docs/security/bola.md:generic-api-key:79
 93003fd6f2deedd81207bf5755d8cbb9aebd696f:docs/security/bola.md:generic-api-key:80

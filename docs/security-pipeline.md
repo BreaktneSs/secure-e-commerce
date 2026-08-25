@@ -6,8 +6,8 @@ pipeline (SAST → SCA → Secret Detection → DAST → Security Gate) before
 they can merge. This document is written incrementally, one tool per
 phase, alongside the corresponding `.github/workflows/*.yml` file. It
 currently covers **SAST (Semgrep)**, **SCA (Trivy)**, **Secret Detection
-(Gitleaks)**, and **DAST (OWASP ZAP)** — the first four phases
-implemented.
+(Gitleaks)**, **DAST (OWASP ZAP)**, and the **Centralized Security
+Gate** that consolidates all four into a single PASS/FAIL decision.
 
 ## SAST (Semgrep)
 
@@ -461,3 +461,302 @@ were to Semgrep and Trivy. Adding authenticated scanning (a ZAP context +
 auth script that logs in before scanning) is a natural next iteration,
 deliberately left out of this first DAST phase to keep it to one
 well-understood capability at a time.
+
+## Centralized Security Gate
+
+**The Security Gate does not replace security testing. It orchestrates
+and enforces the results produced by multiple security controls.**
+Semgrep, Trivy, Gitleaks, and ZAP each already decide, independently,
+whether *their own* scan passes or fails. The gate's job is different: it
+is the one place that looks at all four results *together*, reconciles
+their differing severity scales into one common scale, and renders a
+single, explainable PASS/FAIL decision — because a reviewer (or a branch
+protection rule) shouldn't have to separately interpret four different
+tools' native output formats to answer one question: "is this PR safe to
+merge?"
+
+Workflow file: [`.github/workflows/security-pipeline.yml`](../.github/workflows/security-pipeline.yml)
+Gate logic: [`scripts/security_gate.py`](../scripts/security_gate.py)
+Tests: [`scripts/test_security_gate.py`](../scripts/test_security_gate.py)
+
+Critically — per the explicit design constraint for this phase — **the
+gate never re-runs Semgrep, Trivy, Gitleaks, or ZAP.** It only consumes
+the SARIF/JSON artifacts those four jobs already produce.
+
+## Result Normalization
+
+Each tool's output was inspected directly (real SARIF/JSON generated
+against this repo, not assumed from documentation) to find out where
+severity actually lives, since it's in a different place for every tool:
+
+| Tool | Format | Where severity actually lives |
+|---|---|---|
+| Semgrep | SARIF | **Not on the result.** Must be resolved via `run.tool.driver.rules[].defaultConfiguration.level`, matched by `ruleId`. |
+| Trivy | SARIF | `result.level` is always `"error"` regardless of HIGH vs. CRITICAL — the real value is a literal tag (`"CRITICAL"`, `"HIGH"`, ...) inside `rule.properties.tags`. |
+| Gitleaks | SARIF | **Does not exist at all.** No `level`, no severity tag anywhere in Gitleaks' SARIF output. |
+| ZAP | native JSON (not SARIF — ZAP has no first-class SARIF exporter) | `alert.riskcode`, a string `"0"`–`"3"`. |
+
+Every finding is normalized to this common shape:
+
+```json
+{
+  "tool": "trivy",
+  "severity": "CRITICAL",
+  "raw_severity": "CRITICAL",
+  "title": "CVE-2026-13221 in perl-base",
+  "location": "requirements.txt",
+  "rule_id": "CVE-2026-13221",
+  "cwe": null,
+  "fix_available": false,
+  "status": "open"
+}
+```
+
+- `raw_severity` preserves the tool's own original label, so the mapping
+  below can always be audited against what the tool actually said.
+- `cwe` is `null` when the tool doesn't provide one in a structured form
+  (Trivy's SARIF has no CWE field for OS/package CVEs; Gitleaks findings
+  are assigned a fixed `CWE-798` — Use of Hard-coded Credentials — as the
+  closest applicable classification, since the tool itself provides none).
+- `fix_available` is only meaningful for Trivy (parsed from the
+  `"Fixed Version: ..."` line Trivy always includes in its result
+  message — empty after the colon means no fix exists yet); it is `null`
+  for the other three tools, where the concept doesn't apply (a SQL
+  injection or an exposed secret isn't "fixed" by a package upgrade).
+
+### Severity mapping (explicit — no tool is assumed to share another's scale)
+
+| Canonical | Semgrep | Trivy | Gitleaks | ZAP |
+|---|---|---|---|---|
+| CRITICAL | *(Semgrep has no CRITICAL tier)* | tag `CRITICAL` | *(no scale)* | *(ZAP has no CRITICAL tier)* |
+| HIGH | `level=error` | tag `HIGH` | **every finding** (see below) | `riskcode=3` |
+| MEDIUM | `level=warning` | tag `MEDIUM` | — | `riskcode=2` |
+| LOW | *(Semgrep doesn't distinguish LOW from INFO)* | tag `LOW` | — | `riskcode=1` |
+| INFO | `level=note` | tag `UNKNOWN` | — | `riskcode=0` |
+
+Two tools can **structurally never** produce a CRITICAL finding through
+this pipeline (Semgrep, ZAP) — that's a property of their own native
+scale, not a gap in the normalizer. Gitleaks has no scale whatsoever, so
+every finding is mapped to a fixed `HIGH`: serious, since a real exposed
+secret is a serious problem, but not inflated to `CRITICAL` when the tool
+itself never asserts that distinction.
+
+## Security Policy
+
+```
+CRITICAL -> BLOCK
+HIGH     -> BLOCK
+MEDIUM   -> WARN
+LOW      -> INFO
+INFO     -> INFO
+```
+
+`WARN` and `INFO` are both non-blocking today — they exist in the policy
+map so a stricter policy can be swapped in later (`apply_policy()` takes
+`policy` as a parameter precisely so this is a one-line change, exercised
+by `test_custom_policy_can_block_medium` in the test suite) without
+touching the normalization logic at all.
+
+### Trivy: fix-available vs. no-fix-available
+
+Real scan data surfaced a genuine case: 3 CRITICAL findings in `perl-base`
+(a transitive Debian base-image package) with **no upstream fix
+available at all**. The temptation is to treat "nothing can be done about
+it yet" as a reason to downgrade or exclude the finding — this pipeline
+deliberately does **not** do that. `fix_available: false` is surfaced
+prominently in the gate's summary (a dedicated "no fix available yet"
+section listing every such CRITICAL/HIGH finding) but it **never changes
+the BLOCK decision**. A vulnerability without a fix is not a vulnerability
+that stopped mattering; if anything it deserves more visibility, not
+less, since it can't be resolved by simply bumping a version.
+
+### Gitleaks: the example-password finding
+
+The BOLA reproduction docs (`docs/security/bola.md`) originally contained
+a literal example password (`AttackerPass123`) that Gitleaks correctly
+flagged as looking secret-shaped. Two independent things were done about
+it, because they address two different problems:
+
+1. **The current file** now uses a `<TEST_PASSWORD>` placeholder instead
+   — unambiguously not a real credential, so no future scan of the
+   current tree can flag it.
+2. **`.gitleaksignore`** still allowlists the two fingerprints from the
+   original commit (`93003fd...`), and — importantly — **still has to**,
+   even after fixing the current file: the Gitleaks workflow scans full
+   git history (`fetch-depth: 0`), and that historical commit's content
+   is permanent. Editing a file today cannot remove a string from a
+   commit already made. Both changes were necessary; neither alone was
+   sufficient.
+
+## Blocking Conditions
+
+The gate exits non-zero (blocking) when **either** of these is true:
+
+1. **Any normalized finding at `CRITICAL` or `HIGH` severity exists**,
+   from any tool, after normalization.
+2. **Any expected scanner result could not be read at all** — file
+   missing, or failed to parse as JSON. This is a deliberate fail-closed
+   design: a scanner that silently produced no usable output must never
+   be interpreted as "that scanner found nothing," which would let a
+   broken scan quietly pass a PR that was never actually checked.
+   (`test_missing_tool_results_fail_closed` exercises this.)
+
+Findings at `MEDIUM` are reported (and would fail under a stricter policy
+— see above) but do not block today; `LOW`/`INFO` are purely
+informational.
+
+### Example: PASS
+
+```
+$ python3 scripts/security_gate.py --results-dir results
+# SECURITY GATE
+...
+## RESULT: ✅ SECURITY GATE PASSED
+```
+(Every downloaded results file parses, and none contain a CRITICAL/HIGH
+finding.)
+
+### Example: FAIL (real output from this codebase's current, intentionally
+vulnerable state)
+
+```
+# SECURITY GATE
+
+## Semgrep
+- HIGH: 2
+
+## Trivy
+- CRITICAL: 3
+- HIGH: 30
+
+## Gitleaks
+- No findings
+
+## Zap
+- HIGH: 1
+- LOW: 3
+- INFO: 4
+
+---
+
+## TOTAL
+- CRITICAL: 3
+- HIGH: 33
+- LOW: 3
+- INFO: 4
+
+---
+
+## POLICY
+- CRITICAL -> BLOCK
+- HIGH -> BLOCK
+- MEDIUM -> WARN
+- LOW -> INFO
+- INFO -> INFO
+
+## NOTE: no upstream fix available yet (still blocking)
+- ⚠️ ncurses: ncurses: Buffer overflow vulnerability may lead to arbitrary code execution.
+  ... (18 total)
+
+---
+
+## RESULT: ❌ SECURITY GATE FAILED
+
+Reason:
+- 3 CRITICAL finding(s)
+- 33 HIGH finding(s)
+```
+
+This exact output was produced by running the gate against real,
+unmodified scan results from this repo's own `app/`, dependency set, and
+running API — nothing staged.
+
+## Pipeline Architecture
+
+### The problem: `needs:` cannot cross workflow files
+
+GitHub Actions' `needs:` key only expresses dependencies between job IDs
+declared **inside the same workflow file**. With Semgrep, Trivy,
+Gitleaks, and ZAP living in four separate, independently-triggered
+`.yml` files, a fifth file simply declaring `needs: [semgrep, trivy, ...]`
+would fail outright — those job IDs don't exist anywhere it can see them.
+
+Three ways to get a real dependency were considered:
+
+| Option | Verdict |
+|---|---|
+| **A. Merge all five into one monolithic workflow file** | Works (`needs:` is trivially native at that point), but throws away the one-tool-per-file separation this project has maintained since the SAST phase. Rejected for breaking that convention without a compelling reason to. |
+| **B. `workflow_run`** | `security-gate.yml` triggered `on: workflow_run` after another workflow completes. Doesn't fit "wait for four different workflows to *all* finish" — the event fires per completed workflow, not once all are done. Also runs against the **default branch's** copy of the YAML (not the PR's), and needs extra cross-run API calls to fetch artifacts. Rejected. |
+| **C. Reusable workflows (`workflow_call`) + one orchestrator** | **Chosen.** The four scanner files keep their exact internal logic (same tools, same commands, same individual gates, same artifacts) and only change *how they're triggered* — from `push`/`pull_request` directly to `workflow_call` only. A new `security-pipeline.yml` becomes the single `push`/`pull_request` entry point, calling each scanner as a job (`uses: ./.github/workflows/security-sast.yml`) and adding `security-gate` with a real `needs: [semgrep, trivy, gitleaks, zap]` — all within one workflow run, so artifacts uploaded by the called workflows are visible to the gate job downloading them afterward. |
+
+### Why the trigger had to move (the one necessary change to the 4 files)
+
+If each scanner kept **both** `push`/`pull_request` *and* `workflow_call`,
+every PR would run each scanner **twice** — once standalone, once via the
+orchestrator — doubling CI cost and producing duplicate, confusing PR
+checks. So the trigger was moved, not duplicated: the four scanner files'
+`on:` blocks now read `workflow_call` only; `security-pipeline.yml` is
+the only file with `push`/`pull_request`. Nothing else in any of the four
+files changed — same steps, same tools, same commands, same artifact
+names.
+
+```
+                    security-pipeline.yml
+                    on: push / pull_request
+                              │
+        ┌──────────┬──────────┼──────────┐
+        ▼          ▼          ▼          ▼
+     semgrep     trivy     gitleaks     zap
+    (workflow_  (workflow_ (workflow_ (workflow_
+     call)       call)      call)      call)
+        │          │          │          │
+        └──────────┴──────────┴──────────┘
+                              │
+                    needs: [semgrep, trivy,
+                            gitleaks, zap]
+                              │
+                              ▼
+                     security-gate job
+                    (if: always() - runs even
+                     if a scanner's own gate
+                     already failed its job)
+                              │
+                    ┌─────────┴─────────┐
+                    ▼                   ▼
+                  PASS                FAIL
+             (exit 0, summary)  (exit 1, summary,
+                                  reasons listed)
+```
+
+## Limitations
+
+- **The gate's own exit code doesn't automatically become "the" required
+  check.** GitHub's overall run conclusion for `security-pipeline.yml`
+  reflects *all* jobs, including the four scanners' own internal
+  pass/fail (which already exit non-zero on their own findings — that's
+  intentional and predates this phase). To make `security-gate`
+  specifically the authoritative merge-blocking check (rather than any
+  one scanner among several), a repo admin needs to configure it as the
+  **required status check** in branch protection settings — that's a
+  GitHub repository setting, not something expressible inside workflow
+  YAML.
+- **Missing-artifact detection can't distinguish every failure mode.** A
+  scanner job that never ran at all (e.g., the whole workflow was
+  cancelled) looks identical, from the gate's point of view, to one whose
+  upload step failed for an unrelated reason — both simply produce no
+  downloadable artifact, and both are treated the same way (fail-closed).
+- **Normalization is best-effort text parsing where a tool provides no
+  structured field** (Trivy's `fix_available`, extracted via a targeted
+  regex over `message.text`, since Trivy's SARIF has no dedicated JSON
+  property for it). This is not "parsing human log lines" in the sense of
+  scraping free-form console output — it's a single, consistently-shaped
+  `Key: value` line Trivy itself generates specifically for this
+  purpose — but it is still text parsing, and a future Trivy SARIF format
+  change could break it silently. `scripts/test_security_gate.py`
+  exercises both the fix-available and no-fix-available cases precisely
+  so a regression here fails loudly.
+- **The severity mapping table is an editorial reconciliation, not a
+  universal truth.** Gitleaks' fixed `HIGH`, and where each tool's
+  INFO/LOW/WARNING boundary lands on the canonical scale, are judgment
+  calls made explicit in this document and in code comments — reasonable
+  defaults, not the only defensible choice.

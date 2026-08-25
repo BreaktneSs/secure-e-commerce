@@ -1,10 +1,12 @@
 name: Security - SAST (Semgrep)
 
+# Callable only - triggered by security-pipeline.yml, which is the single
+# place `push`/`pull_request` are wired up. `needs:` between jobs only
+# works within one workflow file, so this scanner and the centralized
+# Security Gate job are orchestrated together there. See
+# docs/security-pipeline.md > Pipeline Architecture.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

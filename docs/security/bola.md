@@ -76,8 +76,8 @@ ORDER_ID=$(curl -s -X POST $BASE/orders -H "Authorization: Bearer $VICTIM_TOKEN"
 
 # 2. User B (attacker): register, login
 curl -s -X POST $BASE/auth/register -H "Content-Type: application/json" \
-  -d '{"email":"attacker@lab.com","full_name":"Attacker","password":"AttackerPass123"}' > /dev/null
-ATTACKER_TOKEN=$(curl -s -X POST $BASE/auth/login -d "username=attacker@lab.com&password=AttackerPass123" \
+  -d '{"email":"attacker@lab.com","full_name":"Attacker","password":"<TEST_PASSWORD>"}' > /dev/null
+ATTACKER_TOKEN=$(curl -s -X POST $BASE/auth/login -d "username=attacker@lab.com&password=<TEST_PASSWORD>" \
   | python3 -c "import json,sys;print(json.load(sys.stdin)['access_token'])")
 
 # 3. Attacker reads the victim's order
