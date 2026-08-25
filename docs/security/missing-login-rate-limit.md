@@ -1,5 +1,29 @@
 # Missing Rate Limiting on Login
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/services/auth_service.py::AuthService.authenticate()`) by adding
+per-account lockout: `User.failed_login_attempts` and `User.locked_until`
+(new columns, migration `0002_add_login_lockout_columns.py`) track
+failures, and after `MAX_FAILED_LOGIN_ATTEMPTS` (5) the account is locked
+for `LOGIN_LOCKOUT_MINUTES` (15) — matching the mitigation's "N attempts
+per account per window" recommendation. The error message is identical
+in every failure case (wrong password, locked account, unknown email),
+preserving the existing property that responses never disclose which
+case occurred. Regression coverage:
+`tests/security/test_missing_login_rate_limit.py`.
+
+**Deliberate trade-off, not fully solved:** this is per-account lockout,
+not per-IP rate limiting. An attacker who knows a victim's email can
+still weaponize this as a denial-of-service against that one account
+(intentionally failing 5 logins locks the real user out for 15 minutes).
+Combining this with IP-based throttling (so many failures *from the same
+source* are slowed down before they can lock out an arbitrary victim)
+would close that gap; it's called out here rather than silently ignored,
+consistent with this project's practice of documenting what a fix does
+and does not cover.
+
 ## Description
 
 `POST /api/v1/auth/login` has no throttling, no failed-attempt counter, no

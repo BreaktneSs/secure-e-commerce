@@ -17,5 +17,10 @@ class Settings(BaseSettings):
 
     RECEIPTS_DIR: str = "storage/receipts"
 
+    # FIXED(Missing Rate Limit): account lockout thresholds. See
+    # docs/security/missing-login-rate-limit.md.
+    MAX_FAILED_LOGIN_ATTEMPTS: int = 5
+    LOGIN_LOCKOUT_MINUTES: int = 15
+
 
 settings = Settings()
