@@ -16,7 +16,9 @@ class ProductService:
             raise NotFoundError("Product not found")
         return product
 
-    def list_products(self, skip: int = 0, limit: int = 100) -> list[Product]:
+    def list_products(self, skip: int = 0, limit: int = 100, search: str | None = None) -> list[Product]:
+        if search:
+            return self.repo.search_by_name(search, skip, limit)
         return self.repo.list_all(skip, limit)
 
     def create_product(self, data: ProductCreate) -> Product:

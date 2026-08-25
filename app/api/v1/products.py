@@ -12,9 +12,10 @@ router = APIRouter(prefix="/products", tags=["products"])
 def list_products(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
+    search: str | None = Query(default=None, description="Filter products by name"),
     db: Session = Depends(get_db),
 ):
-    return ProductService(db).list_products(skip, limit)
+    return ProductService(db).list_products(skip, limit, search)
 
 
 @router.get("/{product_id}", response_model=ProductRead)

@@ -17,6 +17,7 @@ OWASP/CWE, escenario de ataque, reproducción y mitigación.
 | Vulnerabilidad | Documentación | Tests |
 |---|---|---|
 | BOLA / IDOR en `GET /orders/{id}` | [docs/security/bola.md](docs/security/bola.md) | [tests/security/test_bola.py](tests/security/test_bola.py) |
+| SQL Injection en `GET /products?search=` | [docs/security/sql-injection.md](docs/security/sql-injection.md) | [tests/security/test_sql_injection.py](tests/security/test_sql_injection.py) |
 
 ## Stack
 
