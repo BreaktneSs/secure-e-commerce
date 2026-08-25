@@ -169,6 +169,28 @@ and OWASP ZAP in later phases, rather than relying on SAST alone.
 
 ## SCA (Trivy)
 
+### Remediation Status (Python dependencies)
+
+**Partially fixed** on branch `fix/security-vulnerabilities`: `requirements.txt`
+was bumped past every CVE the filesystem scan had found — PyJWT
+(2.9.0 → 2.13.0), python-multipart (0.0.9 → 0.0.32), pytest (8.3.3 → 9.1.1),
+and starlette (0.38.6 → 1.6.0, pulled transitively via a `fastapi`
+0.115.0 → 0.141.1 bump, now pinned directly too). Versions were not
+hand-picked — resolved via `pip install` with lower-bound constraints
+matching each CVE's fixed version, capturing whatever pip's resolver
+settled on as mutually compatible, then locking those exact versions.
+
+Result: `trivy fs requirements.txt` — **6 HIGH → 0 findings**, exit 0.
+`trivy image` (the built container) — Python package findings also went
+to 0, but the **OS-level findings are unchanged** (still 15 HIGH + 3
+CRITICAL, all in Debian base packages like `perl-base`/`openssl`, none
+with a published fix yet). This is the same "no fix available" situation
+already documented as a Limitation below — bumping `requirements.txt`
+was never going to touch OS packages baked into the `python:3.12-slim`
+base image. Addressing that would mean changing the base image or
+Dockerfile layout, a separate, larger change deliberately not bundled
+into this dependency-only fix.
+
 SCA (Software Composition Analysis) doesn't analyze code *written* by the
 project — it analyzes the code the project *depends on*: pinned package
 versions and OS packages, checked against public vulnerability databases
