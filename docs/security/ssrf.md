@@ -1,5 +1,24 @@
 # Server-Side Request Forgery (SSRF) in Product Image Preview
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/services/product_service.py::ProductService.fetch_image_preview()`)
+by adding scheme validation, DNS resolution + private/loopback/link-local
+IP blocking (`_is_safe_outbound_host()`), and disabling automatic
+redirect following — the mitigation described below. Regression coverage:
+`tests/security/test_ssrf.py`.
+
+**Known residual limitation (not fully solved, documented honestly):**
+the hostname is resolved once, before the request is made; a
+sophisticated DNS-rebinding attack (the name resolves to a safe IP at
+validation time, then to a private IP by the time the actual HTTP
+connection is opened moments later) is not defended against here, since
+that requires pinning the validated IP for the connection itself rather
+than re-resolving — a deeper change than this fix scope covers. Disabling
+redirect-following closes the more practical variant of that same
+class of bypass (an initially-safe URL redirecting to an internal one).
+
 ## Description
 
 The product image preview feature lets an admin supply a URL that the

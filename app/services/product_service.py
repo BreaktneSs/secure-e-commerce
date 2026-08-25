@@ -1,3 +1,7 @@
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
 import httpx
 from sqlalchemy.orm import Session
 
@@ -5,6 +9,28 @@ from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.product import Product
 from app.repositories.product_repository import ProductRepository
 from app.schemas.product import ImagePreviewResponse, ProductCreate, ProductUpdate
+
+_ALLOWED_IMAGE_URL_SCHEMES = {"http", "https"}
+
+
+def _is_safe_outbound_host(hostname: str) -> bool:
+    """
+    Resolve `hostname` and reject it if any resolved address falls in a
+    private/loopback/link-local/reserved range - the SSRF fix. This blocks
+    Docker-internal hostnames (e.g. `internal-service`, which resolves to
+    an RFC1918 address on the compose network), `localhost`, and raw
+    private IPs alike, without needing to hardcode any of them.
+    """
+    try:
+        addr_infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return False
+
+    for _family, _type, _proto, _canonname, sockaddr in addr_infos:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
 
 
 class ProductService:
@@ -39,11 +65,20 @@ class ProductService:
     def fetch_image_preview(self, product_id: int, image_url: str) -> ImagePreviewResponse:
         self.get_product(product_id)
 
-        # VULNERABLE(SSRF - CWE-918): `image_url` is fetched server-side with no
-        # restriction on scheme, host or IP (no allowlist, no blocking of private/
-        # internal network ranges). See docs/security/ssrf.md.
+        # FIXED(SSRF - was CWE-918): scheme is restricted to http(s), the
+        # hostname is resolved and rejected if it maps to a private/
+        # loopback/internal address, and redirects are no longer followed
+        # automatically (a redirect could otherwise point at an internal
+        # target after the initial host passed validation). See
+        # docs/security/ssrf.md.
+        parsed = urlparse(image_url)
+        if parsed.scheme not in _ALLOWED_IMAGE_URL_SCHEMES or not parsed.hostname:
+            raise BadRequestError("image_url must be an http(s) URL with a hostname")
+        if not _is_safe_outbound_host(parsed.hostname):
+            raise BadRequestError("image_url is not allowed")
+
         try:
-            response = httpx.get(image_url, timeout=5.0, follow_redirects=True)
+            response = httpx.get(image_url, timeout=5.0, follow_redirects=False)
         except httpx.HTTPError as exc:
             raise BadRequestError(f"Could not fetch image_url: {exc}")
 
