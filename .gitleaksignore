@@ -1,0 +1,15 @@
+# Gitleaks allowlist - fingerprints of confirmed non-secrets only.
+#
+# Each entry below was manually triaged: it is example/lab credential
+# material inside our own security documentation (docs/security/*.md),
+# never a real secret. It is used to demonstrate attack reproduction
+# steps and is not connected to any real system.
+#
+# Format: <commit>:<file>:<rule-id>:<line>
+# Do not add an entry here without confirming the underlying value is not
+# a real, live secret.
+
+# docs/security/bola.md - example attacker password used in the BOLA
+# reproduction steps (see docs/security/bola.md).
+93003fd6f2deedd81207bf5755d8cbb9aebd696f:docs/security/bola.md:generic-api-key:79
+93003fd6f2deedd81207bf5755d8cbb9aebd696f:docs/security/bola.md:generic-api-key:80

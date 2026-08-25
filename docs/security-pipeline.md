@@ -5,8 +5,8 @@ DevSecOps demonstration: developer changes flow through a security
 pipeline (SAST → SCA → Secret Detection → DAST → Security Gate) before
 they can merge. This document is written incrementally, one tool per
 phase, alongside the corresponding `.github/workflows/*.yml` file. It
-currently covers **SAST (Semgrep)** and **SCA (Trivy)** — the first two
-phases implemented.
+currently covers **SAST (Semgrep)**, **SCA (Trivy)**, and **Secret
+Detection (Gitleaks)** — the first three phases implemented.
 
 ## SAST (Semgrep)
 
@@ -235,3 +235,98 @@ I depend on known-vulnerable?" versus "did I write something dangerous?"
 found nothing Semgrep found, and vice versa), reinforcing why the full
 pipeline layers multiple tool types rather than trusting any single scan
 type to be sufficient.
+
+## Secret Detection (Gitleaks)
+
+Secret detection answers a third, still-different question: "did a real
+credential ever get committed to this repository?" — not "is this code
+dangerous" (SAST) or "does a dependency have a known CVE" (SCA), but "is
+there an API key, password, or token sitting in git history that an
+attacker could just read." It matters even for code that's since been
+"fixed," because git history is permanent by default: a secret pushed and
+then deleted in a later commit is still fully readable by anyone who
+clones the repo, unless the history itself is rewritten.
+
+[Gitleaks](https://github.com/gitleaks/gitleaks) is the tool used here.
+It scans the **entire git history** (`gitleaks git`, not just the current
+working tree) against its default ruleset of regex/entropy detectors for
+common secret shapes (cloud provider keys, private keys, generic
+high-entropy strings that look like tokens, etc.).
+
+### Configuration
+
+Workflow file: [`.github/workflows/security-secrets.yml`](../.github/workflows/security-secrets.yml)
+
+```bash
+gitleaks git /repo \
+  --report-format sarif \
+  --report-path gitleaks-results.sarif \
+  --exit-code 1 \
+  --verbose
+```
+
+- **Scope**: the full repository, full git history — every commit, not
+  a diff or the latest tree only. `actions/checkout` is configured with
+  `fetch-depth: 0` for this reason (the default shallow checkout would
+  hide most of the history from the scanner).
+- **Allowlist**: [`.gitleaksignore`](../.gitleaksignore), picked up
+  automatically. It contains exactly two fingerprinted entries — see
+  Limitations below for what they are and why they're there. Nothing is
+  broadly disabled; each entry is a specific `commit:file:rule:line`
+  fingerprint, manually triaged.
+- **Output**: results are written as SARIF, uploaded to GitHub's Security
+  tab under the `gitleaks` category, and kept as a downloadable workflow
+  artifact.
+
+### Pipeline execution
+
+The workflow (`security-secrets.yml`) runs on:
+
+- every `push` to `main`
+- every `pull_request` targeting `main`
+
+### Security Gate
+
+Gitleaks' own default behavior is the gate: it exits with code `1` if any
+non-allowlisted finding remains, which fails the GitHub Actions job and
+blocks the PR check. Unlike Semgrep/Trivy, Gitleaks does not have a
+severity scale to filter by — a leaked secret is binary: either something
+matched a detector or it didn't, so there is no "informational vs.
+blocking" tier here to configure.
+
+### Limitations
+
+Scanning this repository's actual git history (unmodified — nothing was
+staged to make this scan pass or fail) surfaced **2 findings**, both in
+the same commit and file:
+
+| File | Rule | What matched |
+|---|---|---|
+| `docs/security/bola.md:79` | `generic-api-key` | The example attacker password (`AttackerPass123`) used in the BOLA reproduction curl commands |
+| `docs/security/bola.md:80` | `generic-api-key` | Same value, second occurrence a line later |
+
+Both are **confirmed false positives**: they are illustrative
+credentials inside our own vulnerability documentation, written to
+demonstrate an attack against the lab, never connected to any real
+account, database, or deployment. This is a genuinely common outcome of
+rolling out secret scanning on a real repository — documentation and
+test fixtures routinely contain password-shaped strings — and the
+correct response is exactly what was done here: manually confirm each
+finding is not a real secret, then add its specific fingerprint (not a
+blanket file/rule exclusion) to `.gitleaksignore` with a comment
+explaining the decision, so the finding is silenced *specifically* rather
+than opening a gap a real future secret could hide in.
+
+What Gitleaks does **not** do, by design:
+
+| Gap | Why |
+|---|---|
+| No live validation | Gitleaks pattern-matches secret *shapes*; it never calls out to AWS/GitHub/etc. to check whether a matched key is still active. A matched-but-already-rotated key still fires. |
+| No app-code or dependency awareness | Entirely orthogonal to Semgrep and Trivy — it would never notice a SQL injection or a vulnerable package, only literal secret-shaped strings in the diff/history. |
+| Recall depends on its ruleset | A secret format Gitleaks' default rules don't recognize (an internal, custom-shaped token, for example) will not be flagged; secret detection is only as good as its pattern library. |
+
+**Takeaway**: this run found zero real secrets (a genuinely good sign for
+this codebase) but still exercised the full triage workflow a real
+finding would require — confirming that a "positive" result needs a human
+judgment call, not just a pattern match, before it's dismissed or acted
+on.
