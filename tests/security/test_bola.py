@@ -1,8 +1,13 @@
 """
-Broken Object Level Authorization (BOLA / IDOR) on order retrieval.
+Broken Object Level Authorization (BOLA / IDOR) on order retrieval - FIXED.
 
-See docs/security/bola.md for the full vulnerability write-up
-(OWASP API Security Top 10 - API1:2023, CWE-639).
+See docs/security/bola.md for the original vulnerability write-up
+(OWASP API Security Top 10 - API1:2023, CWE-639) and its remediation.
+
+These tests originally demonstrated the vulnerability (a non-owner could
+read any order by id). They now assert the opposite - the fixed,
+secure behavior - so this file continues to serve as the regression
+suite that keeps BOLA from silently reappearing here.
 
 Endpoint: GET /api/v1/orders/{order_id}
 """
@@ -43,13 +48,10 @@ def test_owner_can_access_own_order(client, user_headers, admin_headers):
     assert response.json()["id"] == order_id
 
 
-def test_non_owner_can_access_others_order_vulnerable(client, user_headers, admin_headers):
+def test_non_owner_cannot_access_others_order(client, user_headers, admin_headers):
     """
-    VULNERABLE: a completely unrelated, non-admin user can retrieve an order
-    that does not belong to them just by knowing/guessing its numeric id.
-
-    Once the vulnerability in app/services/order_service.py::OrderService.get_order
-    is fixed, this test's assertion should flip to `== 403`.
+    FIXED: a completely unrelated, non-admin user can no longer retrieve an
+    order that does not belong to them, even knowing its numeric id.
     """
     product_id = create_product(client, admin_headers)
     client.post(
@@ -60,19 +62,14 @@ def test_non_owner_can_access_others_order_vulnerable(client, user_headers, admi
     victim_order_id = client.post("/api/v1/orders", headers=user_headers).json()["id"]
 
     attacker_headers = register_and_login(client, "attacker@example.com")
-    attacker_id = client.get("/api/v1/users/me", headers=attacker_headers).json()["id"]
 
     response = client.get(f"/api/v1/orders/{victim_order_id}", headers=attacker_headers)
 
-    # Insecure behavior being demonstrated: the attacker gets the victim's order.
-    assert response.status_code == 200
-    body = response.json()
-    assert body["id"] == victim_order_id
-    assert body["user_id"] != attacker_id  # sanity check: it's not the attacker's own order
+    assert response.status_code == 403
 
 
-def test_non_owner_can_enumerate_multiple_orders_vulnerable(client, user_headers, admin_headers):
-    """VULNERABLE: order ids can be enumerated sequentially to harvest all orders."""
+def test_non_owner_cannot_enumerate_orders(client, user_headers, admin_headers):
+    """FIXED: sequential order-id enumeration no longer discloses other users' orders."""
     product_id = create_product(client, admin_headers)
 
     order_ids = []
@@ -88,4 +85,20 @@ def test_non_owner_can_enumerate_multiple_orders_vulnerable(client, user_headers
 
     for order_id in order_ids:
         response = client.get(f"/api/v1/orders/{order_id}", headers=attacker_headers)
-        assert response.status_code == 200
+        assert response.status_code == 403
+
+
+def test_admin_can_still_access_any_order(client, user_headers, admin_headers):
+    """The fix must not break legitimate admin oversight of orders."""
+    product_id = create_product(client, admin_headers)
+    client.post(
+        "/api/v1/cart/items",
+        json={"product_id": product_id, "quantity": 1},
+        headers=user_headers,
+    )
+    order_id = client.post("/api/v1/orders", headers=user_headers).json()["id"]
+
+    response = client.get(f"/api/v1/orders/{order_id}", headers=admin_headers)
+
+    assert response.status_code == 200
+    assert response.json()["id"] == order_id

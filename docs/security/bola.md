@@ -1,5 +1,24 @@
 # Broken Object Level Authorization (BOLA) in Order Retrieval
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/services/order_service.py::OrderService.get_order()`) by restoring
+the ownership/role check described in [Mitigation](#mitigation) below.
+`GET /api/v1/orders/{order_id}` now returns `403 Forbidden` for any
+non-owner, non-admin caller. The rest of this document is left exactly as
+originally written, describing the vulnerability as it existed, since
+that's the useful record for understanding what went wrong and why the
+fix works. Regression coverage: `tests/security/test_bola.py` and
+`tests/test_orders.py::test_user_cannot_view_others_order`.
+
+No automated scanner in this pipeline (Semgrep, Trivy, Gitleaks, ZAP) ever
+had visibility into this specific finding — it's a business-logic
+authorization gap, exactly the blind spot documented in
+[docs/security-pipeline.md](../security-pipeline.md). Their scan output
+is therefore unchanged by this fix; the tests above are the actual proof
+of remediation.
+
 ## Description
 
 The order retrieval endpoint returns any order by its numeric id without
