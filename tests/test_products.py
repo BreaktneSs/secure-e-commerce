@@ -12,6 +12,16 @@ def test_list_products_is_public(client):
     assert response.json() == []
 
 
+def test_search_with_nul_byte_returns_400_not_500(client):
+    """
+    A NUL byte in `search` used to reach psycopg2 unchecked and raise an
+    unhandled ValueError, surfacing as a 500 (found by OWASP ZAP - see
+    docs/security-pipeline.md > DAST (OWASP ZAP)).
+    """
+    response = client.get("/api/v1/products", params={"search": "a\x00b"})
+    assert response.status_code == 400
+
+
 def test_create_product_requires_admin(client, user_headers):
     response = create_product(client, user_headers)
     assert response.status_code == 403

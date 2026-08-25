@@ -424,10 +424,10 @@ on.
 
 ### Remediation Status
 
-**Partially fixed** on branch `fix/security-vulnerabilities`, addressing
-2 of the 3 real findings from the DAST scan documented below (the SQL
-Injection finding was already resolved separately - see
-[sql-injection.md](security/sql-injection.md)):
+**Fixed** on branch `fix/security-vulnerabilities`. All 3 real findings
+from the DAST scan documented below are resolved (the SQL Injection
+finding separately, via [sql-injection.md](security/sql-injection.md);
+the other two here):
 
 - **`X-Content-Type-Options Header Missing`** and
   **`Cross-Origin-Resource-Policy Header Missing or Invalid`** — fixed by
@@ -440,8 +440,20 @@ Injection finding was already resolved separately - see
   default to leave wide open speculatively. Regression coverage:
   `tests/security/test_security_headers.py`.
 - **`A Server Error response code was returned by the server`**
-  (`search=%00` causing a `500`) — not addressed by this change; a
-  separate, distinct fix (input validation, not a headers concern).
+  (`search=%00` causing a `500`) — root cause confirmed directly from the
+  traceback: psycopg2 raises an unhandled `ValueError: A string literal
+  cannot contain NUL (0x00) characters` when a NUL byte reaches it,
+  turning into a generic 500. Not a security vulnerability in the
+  injection sense (nothing is ever interpreted as SQL - the value never
+  gets anywhere near being *executed* as anything), but a real
+  unhandled-input gap DAST correctly caught. Fixed with an explicit
+  `\x00` check in `ProductService.list_products()` returning `400`
+  instead. Regression coverage:
+  `tests/test_products.py::test_search_with_nul_byte_returns_400_not_500`.
+
+Re-running the full `zap-api-scan.py` scan after both fixes: **0 WARN,
+0 FAIL** (was 3 WARN before this remediation phase) - confirmed against
+the live stack, not just inferred from the individual fixes.
 
 DAST (Dynamic Application Security Testing) is the odd one out among the
 first three phases: instead of reading code, it attacks a **running**

@@ -44,6 +44,15 @@ class ProductService:
         return product
 
     def list_products(self, skip: int = 0, limit: int = 100, search: str | None = None) -> list[Product]:
+        # FIXED(ZAP DAST finding - see docs/security-pipeline.md > DAST
+        # (OWASP ZAP)): a NUL byte in `search` reached psycopg2 unchecked,
+        # which rejects it with a raised ValueError - an unhandled
+        # exception that surfaced as a generic 500 instead of a clean 400.
+        # Not a security vulnerability in the injection sense (nothing is
+        # ever interpreted as SQL - see docs/security/sql-injection.md),
+        # but an unhandled-input/error-handling gap DAST correctly caught.
+        if search and "\x00" in search:
+            raise BadRequestError("search must not contain NUL characters")
         if search:
             return self.repo.search_by_name(search, skip, limit)
         return self.repo.list_all(skip, limit)
