@@ -422,6 +422,27 @@ on.
 
 ## DAST (OWASP ZAP)
 
+### Remediation Status
+
+**Partially fixed** on branch `fix/security-vulnerabilities`, addressing
+2 of the 3 real findings from the DAST scan documented below (the SQL
+Injection finding was already resolved separately - see
+[sql-injection.md](security/sql-injection.md)):
+
+- **`X-Content-Type-Options Header Missing`** and
+  **`Cross-Origin-Resource-Policy Header Missing or Invalid`** — fixed by
+  a small `@app.middleware("http")` in `app/main.py` that sets
+  `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Resource-Policy: same-origin` on every response. `same-origin`
+  is deliberately restrictive: no CORS middleware exists in this app
+  today, so there's no legitimate cross-origin consumer to accommodate -
+  loosening this is a decision for whenever one is actually added, not a
+  default to leave wide open speculatively. Regression coverage:
+  `tests/security/test_security_headers.py`.
+- **`A Server Error response code was returned by the server`**
+  (`search=%00` causing a `500`) — not addressed by this change; a
+  separate, distinct fix (input validation, not a headers concern).
+
 DAST (Dynamic Application Security Testing) is the odd one out among the
 first three phases: instead of reading code, it attacks a **running**
 instance of the application from the outside, exactly like a black-box
