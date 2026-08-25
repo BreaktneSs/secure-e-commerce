@@ -22,6 +22,12 @@ class UserService:
             user.full_name = data.full_name
         if data.password is not None:
             user.hashed_password = hash_password(data.password)
+        # VULNERABLE(Mass Assignment - CWE-915): `role` is applied from client
+        # input with no check that the caller is privileged to change it, so a
+        # regular user can self-promote via their own profile update. See
+        # docs/security/mass-assignment.md.
+        if data.role is not None:
+            user.role = data.role
         return self.repo.update(user)
 
     def list_users(self, skip: int = 0, limit: int = 100) -> list[User]:

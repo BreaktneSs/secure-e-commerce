@@ -28,3 +28,15 @@ class ProductRead(ProductBase):
     id: int
     created_at: datetime
     updated_at: datetime
+
+
+class ImagePreviewRequest(BaseModel):
+    image_url: str = Field(min_length=1, max_length=2048)
+
+
+class ImagePreviewResponse(BaseModel):
+    url: str
+    status_code: int
+    content_type: str | None
+    content_length: int
+    preview: str

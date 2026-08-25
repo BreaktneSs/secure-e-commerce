@@ -1,0 +1,69 @@
+name: Security - DAST (OWASP ZAP)
+
+# Callable only - see security-sast.yml for why (orchestrated from
+# security-pipeline.yml alongside the centralized Security Gate).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  zap:
+    name: OWASP ZAP DAST scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Ephemeral secret, generated fresh for this CI run only - never
+      # committed, never reused outside this job.
+      - name: Create .env for the lab stack
+        run: |
+          cp .env.example .env
+          sed -i "s#SECRET_KEY=.*#SECRET_KEY=$(openssl rand -hex 32)#" .env
+
+      - name: Start the application stack
+        run: docker compose up --build -d
+
+      - name: Wait for the API to become healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/api/v1/health > /dev/null; then
+              echo "API is healthy"
+              exit 0
+            fi
+            echo "Waiting for API... ($i/30)"
+            sleep 2
+          done
+          echo "API did not become healthy in time"
+          docker compose logs
+          exit 1
+
+      # Unauthenticated API scan driven by this app's own OpenAPI spec.
+      # Target is always the lab stack defined in this repo's
+      # docker-compose.yml - never an external or unrelated system.
+      - name: Run OWASP ZAP API scan
+        run: |
+          docker run --rm --network host \
+            -v "${{ github.workspace }}":/zap/wrk:rw \
+            zaproxy/zap-stable zap-api-scan.py \
+            -t http://localhost:8000/openapi.json \
+            -f openapi \
+            -r zap-report.html \
+            -J zap-report.json \
+            -w zap-report.md
+
+      - name: Upload ZAP reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-dast-results
+          path: |
+            zap-report.html
+            zap-report.json
+            zap-report.md
+
+      - name: Stop the application stack
+        if: always()
+        run: docker compose down -v

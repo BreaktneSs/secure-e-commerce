@@ -1,0 +1,78 @@
+name: Security - SCA (Trivy)
+
+# Callable only - see security-sast.yml for why (orchestrated from
+# security-pipeline.yml alongside the centralized Security Gate).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  trivy:
+    name: Trivy dependency & container scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Python dependencies (requirements.txt): known CVEs in pinned package
+      # versions - the traditional meaning of SCA.
+      - name: Run Trivy filesystem scan (Python dependencies)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}":/repo \
+            aquasec/trivy:0.74.0 fs \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --format sarif --output /repo/trivy-fs-results.sarif \
+            --exit-code 1 \
+            /repo/requirements.txt
+
+      - name: Upload filesystem scan SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs-results.sarif
+          category: trivy-fs
+
+      - name: Upload filesystem scan artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-results
+          path: trivy-fs-results.sarif
+
+      # Container dependencies: build the actual image this app ships, then
+      # scan its OS packages and installed Python packages together.
+      - name: Build application image
+        if: always()
+        run: docker build -t secure-commerce-lab-api:ci .
+
+      - name: Run Trivy image scan (container dependencies)
+        if: always()
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}":/repo \
+            aquasec/trivy:0.74.0 image \
+            --scanners vuln \
+            --severity CRITICAL,HIGH \
+            --format sarif --output /repo/trivy-image-results.sarif \
+            --exit-code 1 \
+            secure-commerce-lab-api:ci
+
+      - name: Upload image scan SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image-results.sarif
+          category: trivy-image
+
+      - name: Upload image scan artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-image-results
+          path: trivy-image-results.sarif

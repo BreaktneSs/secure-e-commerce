@@ -45,30 +45,6 @@ def test_checkout_insufficient_stock_fails(client, user_headers, admin_headers):
     assert response.status_code == 400
 
 
-def test_user_cannot_view_others_order(client, user_headers, admin_headers):
-    product_id = create_product(client, admin_headers)
-    client.post(
-        "/api/v1/cart/items",
-        json={"product_id": product_id, "quantity": 1},
-        headers=user_headers,
-    )
-    order_id = client.post("/api/v1/orders", headers=user_headers).json()["id"]
-
-    other_headers_response = client.post(
-        "/api/v1/auth/register",
-        json={"email": "eve@example.com", "full_name": "Eve", "password": "SuperSecret123"},
-    )
-    assert other_headers_response.status_code == 201
-    login = client.post(
-        "/api/v1/auth/login",
-        data={"username": "eve@example.com", "password": "SuperSecret123"},
-    )
-    eve_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-
-    response = client.get(f"/api/v1/orders/{order_id}", headers=eve_headers)
-    assert response.status_code == 403
-
-
 def test_admin_can_view_any_order(client, user_headers, admin_headers):
     product_id = create_product(client, admin_headers)
     client.post(

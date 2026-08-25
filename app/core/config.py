@@ -15,5 +15,7 @@ class Settings(BaseSettings):
 
     API_V1_PREFIX: str = "/api/v1"
 
+    RECEIPTS_DIR: str = "storage/receipts"
+
 
 settings = Settings()
