@@ -69,6 +69,13 @@ def _location_from_sarif_result(result: dict[str, Any]) -> str:
     return f"{uri}:{line}" if line else uri
 
 
+def _snippet_from_sarif_result(result: dict[str, Any]) -> str | None:
+    locations = result.get("locations") or [{}]
+    region = locations[0].get("physicalLocation", {}).get("region", {})
+    text = region.get("snippet", {}).get("text")
+    return text.strip() if text else None
+
+
 def normalize_semgrep(sarif: dict[str, Any]) -> list[dict[str, Any]]:
     """Semgrep SARIF: severity lives on the *rule* (defaultConfiguration.level),
     not on the result. CWE is embedded as a free-text tag on the rule."""
@@ -85,7 +92,15 @@ def normalize_semgrep(sarif: dict[str, Any]) -> list[dict[str, Any]]:
         cwe = next((t.split(":")[0].strip() for t in tags if t.startswith("CWE-")), None)
 
         message = result.get("message", {}).get("text", "")
-        title = message.split(".")[0].strip()[:160] or result.get("ruleId", "Semgrep finding")
+        # Split on end-of-sentence ". " rather than any "." - Semgrep
+        # messages routinely start with a dotted identifier like
+        # "sqlalchemy.text passes ...", which a naive split(".")[0] would
+        # truncate to just "sqlalchemy".
+        title = re.split(r"\.\s", message, maxsplit=1)[0].strip()[:160]
+        title = title or result.get("ruleId", "Semgrep finding")
+
+        snippet = _snippet_from_sarif_result(result)
+        evidence = f"Matched code: `{snippet}`" if snippet else message[:200]
 
         findings.append(
             {
@@ -97,6 +112,7 @@ def normalize_semgrep(sarif: dict[str, Any]) -> list[dict[str, Any]]:
                 "rule_id": result.get("ruleId"),
                 "cwe": cwe,
                 "fix_available": None,
+                "evidence": evidence,
                 "status": "open",
             }
         )
@@ -127,6 +143,16 @@ def normalize_trivy(sarif: dict[str, Any]) -> list[dict[str, Any]]:
 
         title = rule.get("shortDescription", {}).get("text") or result.get("ruleId", "Trivy finding")
 
+        installed_match = re.search(r"Installed Version:\s*(\S*)", message_text)
+        installed = installed_match.group(1) if installed_match else None
+        fix_version = fix_match.group(1).strip() if fix_match and fix_match.group(1).strip() else None
+        if installed and fix_version:
+            evidence = f"Installed: {installed}, Fixed in: {fix_version}"
+        elif installed:
+            evidence = f"Installed: {installed}, no fixed version published yet"
+        else:
+            evidence = message_text.split("\n")[0][:200]
+
         findings.append(
             {
                 "tool": "trivy",
@@ -137,6 +163,7 @@ def normalize_trivy(sarif: dict[str, Any]) -> list[dict[str, Any]]:
                 "rule_id": result.get("ruleId"),
                 "cwe": None,
                 "fix_available": fix_available,
+                "evidence": evidence,
                 "status": "open",
             }
         )
@@ -151,6 +178,11 @@ def normalize_gitleaks(sarif: dict[str, Any]) -> list[dict[str, Any]]:
     findings = []
     for result in results:
         rule_id = result.get("ruleId", "unknown-rule")
+        # Deliberately never include the matched secret value itself here -
+        # a security report is exactly the kind of artifact that shouldn't
+        # end up echoing live credentials, even when (as in this lab) the
+        # underlying match is a confirmed non-secret. Gitleaks' own
+        # `--redact` flag exists for the same reason.
         findings.append(
             {
                 "tool": "gitleaks",
@@ -161,6 +193,7 @@ def normalize_gitleaks(sarif: dict[str, Any]) -> list[dict[str, Any]]:
                 "rule_id": rule_id,
                 "cwe": "CWE-798",
                 "fix_available": None,
+                "evidence": f"Secret-shaped value matched by rule '{rule_id}' (value redacted)",
                 "status": "open",
             }
         )
@@ -181,7 +214,19 @@ def normalize_zap(report: dict[str, Any]) -> list[dict[str, Any]]:
             cwe = f"CWE-{cweid}" if cweid not in ("-1", "0", "") else None
 
             instances = alert.get("instances") or []
-            location = instances[0].get("uri") if instances else site.get("@name", "unknown")
+            first_instance = instances[0] if instances else {}
+            location = first_instance.get("uri") or site.get("@name", "unknown")
+
+            method = first_instance.get("method")
+            param = first_instance.get("param")
+            attack = first_instance.get("attack")
+            http_evidence = first_instance.get("evidence")
+            evidence_parts = []
+            if method and param:
+                evidence_parts.append(f"{method} param `{param}`" + (f" = `{attack}`" if attack else ""))
+            if http_evidence:
+                evidence_parts.append(f"-> {http_evidence}")
+            evidence = " ".join(evidence_parts) or None
 
             findings.append(
                 {
@@ -193,6 +238,7 @@ def normalize_zap(report: dict[str, Any]) -> list[dict[str, Any]]:
                     "rule_id": alert.get("pluginid"),
                     "cwe": cwe,
                     "fix_available": None,
+                    "evidence": evidence,
                     "status": "open",
                 }
             )
@@ -328,6 +374,68 @@ def render_summary(
     return "\n".join(lines)
 
 
+def render_detailed_report(
+    findings: list[dict[str, Any]],
+    severities: list[str] | None = None,
+) -> str:
+    """
+    Consolidated Security Report: one block per finding - tool, title,
+    severity, CWE, affected file/endpoint, evidence, status - grouped by
+    severity (CRITICAL first). Pass `severities` to restrict which
+    severity groups are rendered (e.g. only CRITICAL/HIGH for an inline
+    step summary, while the full report artifact gets every severity).
+    """
+    wanted = severities or SEVERITY_ORDER
+    by_severity: dict[str, list[dict]] = {s: [] for s in wanted}
+    for finding in findings:
+        if finding["severity"] in by_severity:
+            by_severity[finding["severity"]].append(finding)
+
+    if not any(by_severity.values()):
+        return "No findings at the requested severities.\n"
+
+    lines = []
+    for severity in wanted:
+        items = by_severity[severity]
+        if not items:
+            continue
+        lines.append(f"## [{severity}] ({len(items)})")
+        lines.append("")
+        for finding in items:
+            lines.append(f"### {finding['title']}")
+            lines.append(f"- Tool: {finding['tool']}")
+            lines.append(f"- Location: {finding['location']}")
+            lines.append(f"- CWE: {finding['cwe'] or '-'}")
+            if finding.get("fix_available") is not None:
+                lines.append(f"- Fix available: {'yes' if finding['fix_available'] else 'no'}")
+            lines.append(f"- Evidence: {finding.get('evidence') or '-'}")
+            lines.append(f"- Status: {finding['status']}")
+            lines.append("")
+
+    return "\n".join(lines)
+
+
+def build_report_document(
+    findings: list[dict[str, Any]],
+    decision: dict[str, Any],
+    policy: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The full consolidated report as a JSON-serializable structure, for
+    machine consumption (a future dashboard, or simply re-reading a past
+    run's artifact) rather than the human-readable markdown renderers."""
+    policy = policy or DEFAULT_POLICY
+    return {
+        "gate_result": "PASSED" if decision["passed"] else "FAILED",
+        "totals": decision["totals"],
+        "by_tool": count_by_tool_and_severity(findings),
+        "policy": policy,
+        "blocking_severities": decision["blocking_severities"],
+        "missing_tools": decision["missing_tools"],
+        "reasons": decision["reasons"],
+        "findings": findings,
+    }
+
+
 # --------------------------------------------------------------------------
 # File loading / CLI entrypoint
 # --------------------------------------------------------------------------
@@ -365,6 +473,9 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-dir", default="results", help="Directory containing downloaded scanner artifacts")
+    parser.add_argument(
+        "--report-dir", default=".", help="Directory to write security-report.md / security-report.json into"
+    )
     args = parser.parse_args(argv)
 
     results_dir = Path(args.results_dir)
@@ -372,13 +483,32 @@ def main(argv: list[str] | None = None) -> int:
 
     decision = apply_policy(findings, missing_tools=missing_tools)
     summary = render_summary(findings, decision)
+    # Full itemized report (every severity) always goes to the artifact
+    # files below; only the blocking severities are echoed inline into the
+    # step summary, so the concise view stays readable even when MEDIUM/LOW
+    # noise is large - nothing is hidden, it's one click away in the
+    # downloadable report.
+    blocking_detail = render_detailed_report(findings, severities=["CRITICAL", "HIGH"])
+    full_report_md = render_detailed_report(findings)
+    report_document = build_report_document(findings, decision)
 
     print(summary)
+    print(blocking_detail)
+
+    report_dir = Path(args.report_dir)
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / "security-report.md").write_text(
+        "# SECURITY REPORT\n\n" + summary + "\n## Findings\n\n" + full_report_md
+    )
+    (report_dir / "security-report.json").write_text(json.dumps(report_document, indent=2))
 
     step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if step_summary_path:
         with open(step_summary_path, "a") as f:
             f.write(summary)
+            if decision["totals"].get("CRITICAL") or decision["totals"].get("HIGH"):
+                f.write("\n# Blocking findings (CRITICAL/HIGH)\n\n")
+                f.write(blocking_detail)
 
     return 0 if decision["passed"] else 1
 

@@ -671,6 +671,80 @@ This exact output was produced by running the gate against real,
 unmodified scan results from this repo's own `app/`, dependency set, and
 running API — nothing staged.
 
+## Consolidated Security Report
+
+The PASS/FAIL summary above answers "can this merge?" in a few lines;
+it deliberately doesn't try to also be the itemized record of *every*
+finding, because for this codebase's real scan results that's 43
+individual items — useful detail, wrong place for it. The Security Gate
+run also writes a separate, itemized report, uploaded as its own
+`security-report` artifact:
+
+- **`security-report.md`** — the same PASS/FAIL summary, followed by
+  every finding (all severities, not just the blocking ones), grouped by
+  severity and rendered as one block per finding:
+
+  ```
+  ## [CRITICAL] (3)
+
+  ### perl: Perl: Incorrect regular expression processing via large regular expressions
+  - Tool: trivy
+  - Location: library/secure-commerce-lab-api:1
+  - CWE: -
+  - Fix available: no
+  - Evidence: Installed: 5.40.1-6, no fixed version published yet
+  - Status: open
+
+  ## [HIGH] (33)
+
+  ### Detected JWT token decoded with 'verify=False'
+  - Tool: semgrep
+  - Location: app/core/security.py:36
+  - CWE: CWE-287
+  - Evidence: Matched code: `options={"verify_signature": False},`
+  - Status: open
+
+  ### SQL Injection
+  - Tool: zap
+  - Location: http://localhost:8000/api/v1/products?skip=0&limit=100&search=%27
+  - CWE: CWE-89
+  - Evidence: GET param `search` = `'` -> HTTP/1.1 500 Internal Server Error
+  - Status: open
+  ```
+
+- **`security-report.json`** — the same data, machine-readable, for
+  anything downstream that wants to reuse it (a future dashboard, a
+  script that diffs two runs, etc.) rather than re-parsing markdown:
+
+  ```json
+  {
+    "gate_result": "FAILED",
+    "totals": {"CRITICAL": 3, "HIGH": 33, "LOW": 3, "INFO": 4},
+    "by_tool": {"semgrep": {"HIGH": 2}, "trivy": {"HIGH": 30, "CRITICAL": 3}, ...},
+    "policy": {"CRITICAL": "BLOCK", "HIGH": "BLOCK", ...},
+    "findings": [ { "tool": "semgrep", "severity": "HIGH", "title": "...", ... }, ... ]
+  }
+  ```
+
+To keep `$GITHUB_STEP_SUMMARY` itself readable, only the blocking
+severities (`CRITICAL`/`HIGH`) are echoed inline there, in the same
+per-finding format; `MEDIUM`/`LOW`/`INFO` items are visible in the
+summary's counts but their individual detail lives only in the
+downloadable artifact — nothing is hidden, it's one click away rather
+than pushed into an already-long inline view.
+
+### What "evidence" means per tool
+
+Evidence is deliberately tool-specific, since "proof" looks different
+for a static match versus a live HTTP exchange:
+
+| Tool | Evidence source |
+|---|---|
+| Semgrep | The exact matched source line (SARIF's `region.snippet.text`) |
+| Trivy | Installed version and, when one exists, the fixed version |
+| ZAP | The actual HTTP parameter/payload and response evidence (e.g. `param search = ' -> HTTP/1.1 500 Internal Server Error`) — the strongest evidence of the four, since it's a live, reproduced exchange |
+| Gitleaks | **Deliberately redacted.** The matched value is never echoed into the report, even for a confirmed non-secret — a security report is exactly the artifact that shouldn't teach the habit of echoing credential-shaped strings, and Gitleaks' own `--redact` flag exists for the same reason. |
+
 ## Pipeline Architecture
 
 ### The problem: `needs:` cannot cross workflow files

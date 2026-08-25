@@ -16,10 +16,12 @@ import unittest
 from security_gate import (
     DEFAULT_POLICY,
     apply_policy,
+    build_report_document,
     normalize_gitleaks,
     normalize_semgrep,
     normalize_trivy,
     normalize_zap,
+    render_detailed_report,
     render_summary,
 )
 
@@ -50,7 +52,10 @@ def _semgrep_sarif(level: str, cwe_tag: str | None = "CWE-89: SQL Injection") ->
                             {
                                 "physicalLocation": {
                                     "artifactLocation": {"uri": "app/repositories/product_repository.py"},
-                                    "region": {"startLine": 20},
+                                    "region": {
+                                        "startLine": 20,
+                                        "snippet": {"text": "query = text(f\"SELECT ...\")"},
+                                    },
                                 }
                             }
                         ],
@@ -136,6 +141,22 @@ class NormalizeSemgrepTests(unittest.TestCase):
     def test_warning_level_maps_to_medium(self):
         findings = normalize_semgrep(_semgrep_sarif("warning"))
         self.assertEqual(findings[0]["severity"], "MEDIUM")
+
+    def test_title_not_truncated_by_dotted_identifier_in_message(self):
+        # Regression: a naive split on the first "." truncates a message
+        # like "sqlalchemy.text passes ... unchanged. This means ..." down
+        # to just "sqlalchemy" (splitting right after the module name).
+        sarif = _semgrep_sarif("error")
+        sarif["runs"][0]["results"][0]["message"]["text"] = (
+            "sqlalchemy.text passes the constructed SQL statement to the "
+            "database mostly unchanged. This means the usual protections "
+            "are not applied."
+        )
+        findings = normalize_semgrep(sarif)
+        self.assertEqual(
+            findings[0]["title"],
+            "sqlalchemy.text passes the constructed SQL statement to the database mostly unchanged",
+        )
 
     def test_note_level_maps_to_info(self):
         findings = normalize_semgrep(_semgrep_sarif("note"))
@@ -288,6 +309,99 @@ class RenderSummaryTests(unittest.TestCase):
         decision = apply_policy([], missing_tools=["gitleaks"])
         summary = render_summary([], decision)
         self.assertIn("results missing or unreadable", summary)
+
+
+class EvidenceExtractionTests(unittest.TestCase):
+    def test_semgrep_evidence_includes_matched_code_snippet(self):
+        findings = normalize_semgrep(_semgrep_sarif("error"))
+        self.assertIn("SELECT", findings[0]["evidence"])
+
+    def test_trivy_evidence_shows_installed_and_fixed_version(self):
+        findings = normalize_trivy(_trivy_sarif("HIGH", "2.12.0"))
+        self.assertIn("2.9.0", findings[0]["evidence"])
+        self.assertIn("2.12.0", findings[0]["evidence"])
+
+    def test_trivy_evidence_notes_no_fix_when_unavailable(self):
+        findings = normalize_trivy(_trivy_sarif("CRITICAL", ""))
+        self.assertIn("no fixed version", findings[0]["evidence"])
+
+    def test_gitleaks_evidence_never_contains_a_raw_secret_value(self):
+        findings = normalize_gitleaks(_gitleaks_sarif(1))
+        self.assertNotIn("AttackerPass123", findings[0]["evidence"])
+        self.assertIn("redacted", findings[0]["evidence"])
+
+    def test_zap_evidence_includes_http_evidence_and_param(self):
+        alert = {
+            "riskcode": "3",
+            "name": "SQL Injection",
+            "cweid": "89",
+            "instances": [
+                {
+                    "uri": "http://x/y",
+                    "method": "GET",
+                    "param": "search",
+                    "attack": "'",
+                    "evidence": "HTTP/1.1 500 Internal Server Error",
+                }
+            ],
+        }
+        findings = normalize_zap(_zap_report([alert]))
+        self.assertIn("search", findings[0]["evidence"])
+        self.assertIn("500", findings[0]["evidence"])
+
+
+class RenderDetailedReportTests(unittest.TestCase):
+    def _finding(self, **overrides):
+        base = {
+            "tool": "trivy",
+            "severity": "CRITICAL",
+            "title": "Example finding",
+            "location": "requirements.txt",
+            "cwe": None,
+            "fix_available": False,
+            "evidence": "some evidence",
+            "status": "open",
+        }
+        base.update(overrides)
+        return base
+
+    def test_includes_all_required_fields_per_finding(self):
+        report = render_detailed_report([self._finding()])
+        self.assertIn("[CRITICAL]", report)
+        self.assertIn("Example finding", report)
+        self.assertIn("Tool: trivy", report)
+        self.assertIn("Location: requirements.txt", report)
+        self.assertIn("CWE: -", report)
+        self.assertIn("Evidence: some evidence", report)
+        self.assertIn("Status: open", report)
+
+    def test_restricting_to_severities_excludes_others(self):
+        findings = [self._finding(severity="CRITICAL"), self._finding(severity="LOW", title="Low thing")]
+        report = render_detailed_report(findings, severities=["CRITICAL"])
+        self.assertIn("Example finding", report)
+        self.assertNotIn("Low thing", report)
+
+    def test_empty_findings_says_so_without_crashing(self):
+        report = render_detailed_report([], severities=["CRITICAL", "HIGH"])
+        self.assertIn("No findings", report)
+
+
+class BuildReportDocumentTests(unittest.TestCase):
+    def test_report_document_is_json_serializable_and_complete(self):
+        import json
+
+        findings = [{"tool": "trivy", "severity": "CRITICAL"}]
+        decision = apply_policy(findings)
+        doc = build_report_document(findings, decision)
+
+        serialized = json.dumps(doc)  # must not raise
+        self.assertIn('"gate_result": "FAILED"', serialized)
+        self.assertEqual(doc["totals"]["CRITICAL"], 1)
+        self.assertEqual(len(doc["findings"]), 1)
+
+    def test_report_document_marks_passed_when_clean(self):
+        doc = build_report_document([], apply_policy([]))
+        self.assertEqual(doc["gate_result"], "PASSED")
 
 
 if __name__ == "__main__":
