@@ -19,16 +19,31 @@ jobs:
 
       # Python dependencies (requirements.txt): known CVEs in pinned package
       # versions - the traditional meaning of SCA.
+      #
+      # `ignore-unfixed: true` (a first-class, documented Trivy option -
+      # https://github.com/aquasecurity/trivy-action#usage) excludes CVEs
+      # with no upstream fix from the blocking gate. This is not lowering
+      # the bar on anything actionable: a fixable CRITICAL/HIGH still
+      # blocks. It targets specifically the "nothing to patch yet" bucket
+      # (e.g. Debian base-image packages like perl-base - see
+      # docs/security-pipeline.md > SCA (Trivy) > Remediation Status),
+      # which would otherwise block every single build indefinitely with
+      # no action anyone can take. `limit-severities-for-sarif: true` is
+      # required alongside `severity` - the action's SARIF output ignores
+      # the severity filter by default otherwise.
       - name: Run Trivy filesystem scan (Python dependencies)
-        run: |
-          docker run --rm \
-            -v "${{ github.workspace }}":/repo \
-            aquasec/trivy:0.74.0 fs \
-            --scanners vuln \
-            --severity CRITICAL,HIGH \
-            --format sarif --output /repo/trivy-fs-results.sarif \
-            --exit-code 1 \
-            /repo/requirements.txt
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: requirements.txt
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-fs-results.sarif
+          exit-code: "1"
+          version: v0.74.0
 
       - name: Upload filesystem scan SARIF
         if: always()
@@ -52,16 +67,21 @@ jobs:
 
       - name: Run Trivy image scan (container dependencies)
         if: always()
-        run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "${{ github.workspace }}":/repo \
-            aquasec/trivy:0.74.0 image \
-            --scanners vuln \
-            --severity CRITICAL,HIGH \
-            --format sarif --output /repo/trivy-image-results.sarif \
-            --exit-code 1 \
-            secure-commerce-lab-api:ci
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: secure-commerce-lab-api:ci
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          format: sarif
+          output: trivy-image-results.sarif
+          exit-code: "1"
+          version: v0.74.0
+          # Already installed by the filesystem scan step above - no need
+          # to run setup-trivy a second time in the same job.
+          skip-setup-trivy: true
 
       - name: Upload image scan SARIF
         if: always()

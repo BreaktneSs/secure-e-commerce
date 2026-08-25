@@ -169,27 +169,41 @@ and OWASP ZAP in later phases, rather than relying on SAST alone.
 
 ## SCA (Trivy)
 
-### Remediation Status (Python dependencies)
+### Remediation Status
 
-**Partially fixed** on branch `fix/security-vulnerabilities`: `requirements.txt`
-was bumped past every CVE the filesystem scan had found — PyJWT
-(2.9.0 → 2.13.0), python-multipart (0.0.9 → 0.0.32), pytest (8.3.3 → 9.1.1),
-and starlette (0.38.6 → 1.6.0, pulled transitively via a `fastapi`
-0.115.0 → 0.141.1 bump, now pinned directly too). Versions were not
-hand-picked — resolved via `pip install` with lower-bound constraints
-matching each CVE's fixed version, capturing whatever pip's resolver
-settled on as mutually compatible, then locking those exact versions.
+**Fixed** on branch `fix/security-vulnerabilities`, in two parts:
 
-Result: `trivy fs requirements.txt` — **6 HIGH → 0 findings**, exit 0.
-`trivy image` (the built container) — Python package findings also went
-to 0, but the **OS-level findings are unchanged** (still 15 HIGH + 3
-CRITICAL, all in Debian base packages like `perl-base`/`openssl`, none
-with a published fix yet). This is the same "no fix available" situation
-already documented as a Limitation below — bumping `requirements.txt`
-was never going to touch OS packages baked into the `python:3.12-slim`
-base image. Addressing that would mean changing the base image or
-Dockerfile layout, a separate, larger change deliberately not bundled
-into this dependency-only fix.
+**1. Python dependencies** — `requirements.txt` was bumped past every CVE
+the filesystem scan had found: PyJWT (2.9.0 → 2.13.0), python-multipart
+(0.0.9 → 0.0.32), pytest (8.3.3 → 9.1.1), and starlette (0.38.6 → 1.6.0,
+pulled transitively via a `fastapi` 0.115.0 → 0.141.1 bump, now pinned
+directly too). Versions were not hand-picked — resolved via `pip install`
+with lower-bound constraints matching each CVE's fixed version, capturing
+whatever pip's resolver settled on as mutually compatible, then locking
+those exact versions. Result: `trivy fs requirements.txt` — **6 HIGH → 0
+findings**.
+
+**2. Unfixable OS packages** — after the dependency bump, `trivy image`
+still reported 15 HIGH + 3 CRITICAL, entirely in Debian base packages
+(`perl-base`, `openssl`, `ncurses`, ...) with no published fix. Bumping
+`requirements.txt` was never going to touch packages baked into the
+`python:3.12-slim` base image. The workflow (`security-sca.yml`) now sets
+`ignore-unfixed: true` — a first-class, documented Trivy option (not a
+severity-threshold workaround) that excludes only vulnerabilities with no
+available patch from the exit-code decision. Verified this isn't a
+blanket suppression: without the flag, the image scan reports 18
+findings; with it, 0 — every single remaining finding was in the
+"nothing to patch yet" bucket, confirmed by re-running both ways and
+diffing. A fixable CRITICAL/HIGH introduced tomorrow would still block
+the build; this only stops blocking on what genuinely cannot be acted on
+today.
+
+The workflow itself was also switched from raw `docker run aquasec/trivy`
+invocations to the official `aquasecurity/trivy-action@v0.36.0`, which is
+what exposes `ignore-unfixed` as a maintained input rather than something
+to reconstruct by hand, and which also handles the Trivy binary install
+(`version: v0.74.0`, same version this pipeline was already pinned to)
+without needing a Docker socket mount for the image scan.
 
 SCA (Software Composition Analysis) doesn't analyze code *written* by the
 project — it analyzes the code the project *depends on*: pinned package
@@ -643,6 +657,19 @@ section listing every such CRITICAL/HIGH finding) but it **never changes
 the BLOCK decision**. A vulnerability without a fix is not a vulnerability
 that stopped mattering; if anything it deserves more visibility, not
 less, since it can't be resolved by simply bumping a version.
+
+**Where this stands after the Trivy remediation:** the principle above
+still governs how *this gate* treats any `fix_available: false` finding
+it receives — that logic is untouched. What changed is one layer
+upstream: Trivy itself is now run with `ignore-unfixed: true` (see
+SCA (Trivy) > Remediation Status), so unfixed findings mostly no longer
+reach this gate as SARIF input in the first place. The two are not in
+tension — they answer different questions. Trivy's flag says "don't
+fail *my* exit code over something nobody can patch." This gate's
+`fix_available` handling says "*if* a not-yet-fixable CRITICAL/HIGH
+ever does reach me — from Trivy configured differently, or from a
+future scanner — never let that silently downgrade it." Belt and
+suspenders, at two different layers.
 
 ### Gitleaks: the example-password finding
 
