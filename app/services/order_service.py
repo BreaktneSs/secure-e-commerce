@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
+from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.order import Order, OrderItem, OrderStatus
 from app.models.user import UserRole
 from app.repositories.cart_repository import CartRepository
@@ -53,8 +53,8 @@ class OrderService:
         order = self.order_repo.get_by_id(order_id)
         if not order:
             raise NotFoundError("Order not found")
-        if requesting_user_role != UserRole.ADMIN and order.user_id != requesting_user_id:
-            raise ForbiddenError("Not enough permissions to view this order")
+        # VULNERABLE(BOLA): ownership is never verified here, so any authenticated
+        # user can read any order by guessing/enumerating its id. See docs/security/bola.md.
         return order
 
     def list_my_orders(self, user_id: int, skip: int = 0, limit: int = 100) -> list[Order]:

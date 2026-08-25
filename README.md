@@ -3,11 +3,20 @@
 E-commerce REST API construida con FastAPI, usada como base para un proyecto de
 portafolio de Application Security / DevSecOps.
 
-**Fase actual: aplicación funcional, limpia y sin vulnerabilidades intencionales.**
-Esta base servirá en fases posteriores para introducir vulnerabilidades de forma
-controlada y demostrar: OWASP Top 10, OWASP API Security Top 10, SAST, SCA, Secret
-Detection, DAST, CI/CD Security Gates y Vulnerability Management. Ninguna de esas
-fases está implementada todavía.
+**Rama `feat/vulnerable-application`: laboratorio deliberadamente vulnerable.**
+A partir de la base funcional de `main`, esta rama introduce vulnerabilidades de
+forma controlada — una por commit, documentada, testeada y mitigable — para
+demostrar: OWASP Top 10, OWASP API Security Top 10, Vulnerability Assessment,
+Manual/Automated Security Testing, SAST, SCA, Secret Detection, DAST, CI/CD
+Security Gates y Vulnerability Management.
+
+Cada vulnerabilidad introducida está documentada en
+[docs/security/](docs/security/), con su endpoint afectado, clasificación
+OWASP/CWE, escenario de ataque, reproducción y mitigación.
+
+| Vulnerabilidad | Documentación | Tests |
+|---|---|---|
+| BOLA / IDOR en `GET /orders/{id}` | [docs/security/bola.md](docs/security/bola.md) | [tests/security/test_bola.py](tests/security/test_bola.py) |
 
 ## Stack
 
