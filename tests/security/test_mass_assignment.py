@@ -1,8 +1,16 @@
 """
-Mass Assignment / Broken Object Property Level Authorization in profile update.
+Mass Assignment / Broken Object Property Level Authorization in profile
+update - FIXED.
 
-See docs/security/mass-assignment.md for the full vulnerability write-up
-(OWASP API Security Top 10 API3:2023, CWE-915).
+See docs/security/mass-assignment.md for the original vulnerability
+write-up (OWASP API Security Top 10 API3:2023, CWE-915) and its
+remediation.
+
+These tests originally demonstrated the vulnerability (a `role: admin`
+field on the self-service update payload actually promoted the caller).
+They now assert the opposite - the fixed, secure behavior - so this file
+continues to serve as the regression suite that keeps mass assignment
+from silently reappearing here.
 
 Endpoint: PUT /api/v1/users/me
 """
@@ -47,24 +55,41 @@ def test_legitimate_profile_update_only_changes_allowed_fields(client):
     assert body["role"] == "user"
 
 
-def test_self_promotion_via_profile_update_vulnerable(client):
+def test_self_promotion_via_profile_update_is_blocked(client):
     """
-    VULNERABLE: a regular user sends `role: admin` to their own profile
-    update endpoint and is granted administrator privileges.
+    FIXED: `role` is no longer a field on the self-service update schema at
+    all, so sending `role: admin` to a user's own profile update is simply
+    ignored (unknown field) rather than applied - the caller stays a
+    regular user.
     """
     headers = register_and_login(client, "escalate@example.com")
 
     response = client.put("/api/v1/users/me", json={"role": "admin"}, headers=headers)
 
     assert response.status_code == 200
-    assert response.json()["role"] == "admin"
+    assert response.json()["role"] == "user"
 
-    # The escalation is real: a fresh token now carries admin privileges,
-    # unlocking an endpoint that was forbidden before.
+    # No escalation happened: a fresh token still can't reach admin routes.
     login = client.post(
         "/api/v1/auth/login", data={"username": "escalate@example.com", "password": "SuperSecret123"}
     )
     new_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
     response = client.get("/api/v1/admin/users", headers=new_headers)
+    assert response.status_code == 403
+
+
+def test_role_field_combined_with_legitimate_update_is_ignored(client):
+    """FIXED: even alongside a legitimate field, `role` in the payload has no effect."""
+    headers = register_and_login(client, "combo@example.com")
+
+    response = client.put(
+        "/api/v1/users/me",
+        json={"full_name": "New Name", "role": "admin"},
+        headers=headers,
+    )
+
     assert response.status_code == 200
+    body = response.json()
+    assert body["full_name"] == "New Name"
+    assert body["role"] == "user"

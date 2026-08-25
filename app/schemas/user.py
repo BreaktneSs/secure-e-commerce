@@ -17,13 +17,14 @@ class UserCreate(UserBase):
 
 
 class UserUpdate(BaseModel):
+    # FIXED(Mass Assignment - was CWE-915): `role` is deliberately not a
+    # field on this self-service schema - it must never be settable
+    # through the caller's own profile update, only through the
+    # admin-only AdminUserUpdate below. See docs/security/mass-assignment.md.
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     # VULNERABLE(Weak Password Policy): same lack of enforcement applies when
     # changing an existing password. See docs/security/weak-password-policy.md.
     password: str | None = Field(default=None, min_length=1, max_length=128)
-    # VULNERABLE(Mass Assignment): a privileged field exposed on the
-    # self-service update schema. See docs/security/mass-assignment.md.
-    role: UserRole | None = None
 
 
 class UserRead(UserBase):

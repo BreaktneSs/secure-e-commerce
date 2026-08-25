@@ -20,9 +20,11 @@ Critically, `get_current_admin_user()` re-checks the caller's role
 **from the database**, not from the JWT's `role` claim — so forging the
 `role` field in the token payload has no direct effect. The real impact
 is broader: an attacker can impersonate *any existing user by numeric
-id*, and if that user happens to be an admin (including one created via
-the [mass assignment](mass-assignment.md) self-promotion bug), the
-attacker inherits full admin access too.
+id*, and if that user happens to be an admin, the attacker inherits full
+admin access too. (Earlier revisions of this document noted this could be
+chained with the [mass assignment](mass-assignment.md) bug to reach an
+admin account; that bug is now fixed, but the point stands for any
+legitimately-provisioned admin account.)
 
 ## Affected Endpoint
 

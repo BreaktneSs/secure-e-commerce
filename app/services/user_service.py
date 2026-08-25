@@ -18,16 +18,15 @@ class UserService:
         return user
 
     def update_profile(self, user: User, data: UserUpdate) -> User:
+        # FIXED(Mass Assignment - was CWE-915): `role` is no longer a field
+        # on UserUpdate at all (see app/schemas/user.py), so there is
+        # nothing here that could apply it - self-service updates can only
+        # ever touch full_name/password. Changing a role stays exclusive
+        # to admin_update_user() below. See docs/security/mass-assignment.md.
         if data.full_name is not None:
             user.full_name = data.full_name
         if data.password is not None:
             user.hashed_password = hash_password(data.password)
-        # VULNERABLE(Mass Assignment - CWE-915): `role` is applied from client
-        # input with no check that the caller is privileged to change it, so a
-        # regular user can self-promote via their own profile update. See
-        # docs/security/mass-assignment.md.
-        if data.role is not None:
-            user.role = data.role
         return self.repo.update(user)
 
     def list_users(self, skip: int = 0, limit: int = 100) -> list[User]:

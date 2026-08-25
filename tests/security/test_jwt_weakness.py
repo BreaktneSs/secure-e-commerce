@@ -56,28 +56,21 @@ def test_forged_token_with_wrong_signing_key_impersonates_arbitrary_user_vulnera
     assert response.json()["email"] == "victim@example.com"
 
 
-def test_forged_token_reaches_admin_endpoints_vulnerable(client):
+def test_forged_token_reaches_admin_endpoints_vulnerable(client, admin_headers):
     """
     VULNERABLE (critical impact): forging a token for a user id that is an
     admin in the database grants full admin API access with zero
     credentials - the JWT's own `role` claim is irrelevant, since
     authorization is (correctly) re-checked against the DB, but the
     *identity* itself was never verified.
+
+    Uses the `admin_headers` fixture (which promotes a user to admin
+    directly in the test DB) to reach an admin account - previously this
+    test chained the mass-assignment vulnerability for that same purpose,
+    but that's now fixed (see docs/security/mass-assignment.md) and was
+    never what this test is actually about.
     """
-    client.post(
-        "/api/v1/auth/register",
-        json={"email": "admin-target@example.com", "full_name": "Admin Target", "password": "SuperSecret123"},
-    )
-    login = client.post(
-        "/api/v1/auth/login",
-        data={"username": "admin-target@example.com", "password": "SuperSecret123"},
-    )
-    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    # Chains with the mass-assignment vulnerability to reach an admin
-    # account (see docs/security/mass-assignment.md) - independent of the
-    # JWT weakness under test here.
-    client.put("/api/v1/users/me", json={"role": "admin"}, headers=headers)
-    admin_id = client.get("/api/v1/users/me", headers=headers).json()["id"]
+    admin_id = client.get("/api/v1/users/me", headers=admin_headers).json()["id"]
 
     forged_token = forge_token(admin_id, role="admin")
 

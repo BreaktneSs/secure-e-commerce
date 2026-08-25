@@ -1,5 +1,19 @@
 # Mass Assignment / Broken Object Property Level Authorization in Profile Update
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities` by removing `role`
+from `UserUpdate` entirely (`app/schemas/user.py`) and the corresponding
+`if data.role is not None` branch in
+`UserService.update_profile()` (`app/services/user_service.py`) — the
+mitigation described below, applied as written. Role changes remain
+possible only through the admin-only `AdminUserUpdate` /
+`PATCH /api/v1/admin/users/{id}`, unaffected by this fix. Since `role` is
+no longer a declared field at all, Pydantic's default behavior silently
+ignores it if a caller still sends it, rather than erroring — the field
+simply has no effect. Regression coverage:
+`tests/security/test_mass_assignment.py`.
+
 ## Description
 
 The self-service profile update endpoint lets a user change their own
