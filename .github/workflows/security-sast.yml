@@ -1,0 +1,56 @@
+name: Security - SAST (Semgrep)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  semgrep:
+    name: Semgrep SAST scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Semgrep
+        run: pip install semgrep
+
+      # Scope is the application source (app/) - Python/FastAPI code only.
+      # Rulesets are general-purpose Python/OWASP security audits; findings
+      # are filtered to Semgrep's own "ERROR" severity (its highest native
+      # level) so the gate blocks on genuinely actionable findings.
+      - name: Run Semgrep SAST scan
+        run: |
+          semgrep scan \
+            --config=p/security-audit \
+            --config=p/python \
+            --config=p/owasp-top-ten \
+            --config=p/cwe-top-25 \
+            --severity=ERROR \
+            --sarif --output=semgrep-results.sarif \
+            --error \
+            app/
+
+      - name: Upload SARIF results to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep-results.sarif
+
+      - name: Upload Semgrep results as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-sast-results
+          path: semgrep-results.sarif
