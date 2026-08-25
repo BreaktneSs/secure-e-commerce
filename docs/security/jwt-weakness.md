@@ -1,5 +1,19 @@
 # JWT Security Weakness: Signature Verification Disabled
 
+## Remediation Status
+
+**FIXED** on branch `fix/security-vulnerabilities`
+(`app/core/security.py::decode_access_token()`) by removing the
+`options={"verify_signature": False}` override — the mitigation
+described below, applied exactly as written. PyJWT's default behavior
+verifies both the signature and `exp` again. `app/api/deps.py::get_current_user()`
+needed no change: it already caught `jwt.InvalidTokenError`, the base
+class both `InvalidSignatureError` and `ExpiredSignatureError` inherit
+from. Regression coverage: `tests/security/test_jwt_weakness.py`,
+including a case that isolates expiration checking specifically (a token
+signed with the real `SECRET_KEY` but an expired `exp`), separate from
+the forged-signature cases.
+
 ## Description
 
 Access tokens are decoded with

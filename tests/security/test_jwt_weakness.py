@@ -1,15 +1,22 @@
 """
-JWT signature verification disabled - full authentication bypass.
+JWT signature verification - FIXED.
 
-See docs/security/jwt-weakness.md for the full vulnerability write-up
-(OWASP API Security Top 10 API2:2023, CWE-347).
+See docs/security/jwt-weakness.md for the original vulnerability write-up
+(OWASP API Security Top 10 API2:2023, CWE-347) and its remediation.
 
-Underlying weakness: app/core/security.py::decode_access_token()
+These tests originally demonstrated the vulnerability (a token signed
+with any key, or an expired one, was still accepted). They now assert
+the opposite - the fixed, secure behavior - so this file continues to
+serve as the regression suite that keeps this from silently reappearing.
+
+Underlying logic: app/core/security.py::decode_access_token()
 """
 
 import time
 
 import jwt
+
+from app.core.config import settings
 
 
 def forge_token(user_id: int, role: str = "user", **extra_claims) -> str:
@@ -29,19 +36,16 @@ def test_garbage_token_is_still_rejected(client):
     assert response.status_code == 401
 
 
-def test_forged_token_with_wrong_signing_key_impersonates_arbitrary_user_vulnerable(client):
+def test_forged_token_with_wrong_signing_key_is_rejected(client):
     """
-    VULNERABLE: an attacker who never logged in, and does not know
-    SECRET_KEY, forges a token signed with an arbitrary key of their own
-    choosing for a victim's known user id, and is fully authenticated as
-    that victim.
+    FIXED: a token signed with any key other than the server's real
+    SECRET_KEY is now rejected outright - the attacker can no longer
+    impersonate a victim just by knowing their user id.
     """
     client.post(
         "/api/v1/auth/register",
         json={"email": "victim@example.com", "full_name": "Victim", "password": "SuperSecret123"},
     )
-    # In this lab, ids are sequential/guessable (see docs/security/bola.md) -
-    # here we just read it back to know which id to target.
     legit_login = client.post(
         "/api/v1/auth/login", data={"username": "victim@example.com", "password": "SuperSecret123"}
     )
@@ -52,24 +56,11 @@ def test_forged_token_with_wrong_signing_key_impersonates_arbitrary_user_vulnera
 
     response = client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {forged_token}"})
 
-    assert response.status_code == 200
-    assert response.json()["email"] == "victim@example.com"
+    assert response.status_code == 401
 
 
-def test_forged_token_reaches_admin_endpoints_vulnerable(client, admin_headers):
-    """
-    VULNERABLE (critical impact): forging a token for a user id that is an
-    admin in the database grants full admin API access with zero
-    credentials - the JWT's own `role` claim is irrelevant, since
-    authorization is (correctly) re-checked against the DB, but the
-    *identity* itself was never verified.
-
-    Uses the `admin_headers` fixture (which promotes a user to admin
-    directly in the test DB) to reach an admin account - previously this
-    test chained the mass-assignment vulnerability for that same purpose,
-    but that's now fixed (see docs/security/mass-assignment.md) and was
-    never what this test is actually about.
-    """
+def test_forged_token_no_longer_reaches_admin_endpoints(client, admin_headers):
+    """FIXED: forging a token for a known admin id no longer grants admin access."""
     admin_id = client.get("/api/v1/users/me", headers=admin_headers).json()["id"]
 
     forged_token = forge_token(admin_id, role="admin")
@@ -78,15 +69,11 @@ def test_forged_token_reaches_admin_endpoints_vulnerable(client, admin_headers):
         "/api/v1/admin/users", headers={"Authorization": f"Bearer {forged_token}"}
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 401
 
 
-def test_forged_expired_token_is_still_accepted_vulnerable(client):
-    """
-    VULNERABLE: disabling signature verification also silently disables
-    expiration checking, so a token whose `exp` is already in the past is
-    still accepted.
-    """
+def test_forged_expired_token_is_rejected(client):
+    """FIXED: a forged, expired token is rejected (for its bad signature alone already)."""
     client.post(
         "/api/v1/auth/register",
         json={"email": "expired@example.com", "full_name": "Expired", "password": "SuperSecret123"},
@@ -101,4 +88,52 @@ def test_forged_expired_token_is_still_accepted_vulnerable(client):
 
     response = client.get("/api/v1/users/me", headers={"Authorization": f"Bearer {expired_token}"})
 
+    assert response.status_code == 401
+
+
+def test_genuinely_signed_but_expired_token_is_rejected(client):
+    """
+    FIXED: isolates expiration checking specifically, using the server's
+    real SECRET_KEY (not a forged one) with an expired `exp` - this used
+    to be silently skipped as a side effect of disabled signature
+    verification, independent of any forgery.
+    """
+    client.post(
+        "/api/v1/auth/register",
+        json={"email": "genuinely-expired@example.com", "full_name": "Expired", "password": "SuperSecret123"},
+    )
+    login = client.post(
+        "/api/v1/auth/login",
+        data={"username": "genuinely-expired@example.com", "password": "SuperSecret123"},
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    user_id = client.get("/api/v1/users/me", headers=headers).json()["id"]
+
+    real_but_expired_token = jwt.encode(
+        {"sub": str(user_id), "role": "user", "exp": int(time.time()) - 3600},
+        key=settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+
+    response = client.get(
+        "/api/v1/users/me", headers={"Authorization": f"Bearer {real_but_expired_token}"}
+    )
+
+    assert response.status_code == 401
+
+
+def test_legitimately_issued_token_still_works(client):
+    """Sanity: a normal, real login-issued token is unaffected by the fix."""
+    client.post(
+        "/api/v1/auth/register",
+        json={"email": "legit-jwt@example.com", "full_name": "Legit", "password": "SuperSecret123"},
+    )
+    login = client.post(
+        "/api/v1/auth/login", data={"username": "legit-jwt@example.com", "password": "SuperSecret123"}
+    )
+    headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    response = client.get("/api/v1/users/me", headers=headers)
+
     assert response.status_code == 200
+    assert response.json()["email"] == "legit-jwt@example.com"
